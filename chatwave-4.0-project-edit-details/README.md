@@ -29,3 +29,9 @@ This directory contains in-depth documentation of major architectural decisions,
    - **Date & Time**: November 15, 2026 at 13:12 IST
    - **Git Commit**: `e95967e`
    - **Topic**: Enabled non-destructive voice recording pause and resume using native MediaRecorder state methods, UI state synchronization, and chunk assembly across paused sessions.
+
+5. [Audit #005: WebRTC Dual Signaling & Media Lifecycle Bug Registry](./readme-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md)
+   - **File**: `readme-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md`
+   - **Date & Time**: November 15, 2026 at 13:55 IST
+   - **Audit Method**: Distributed Swarm (`signaling`, `media`, `app_ui`, `verifier`, `monitor`)
+   - **Topic**: Comprehensive code audit of WebRTC dual signaling (Supabase Realtime Broadcast + Firebase Firestore/RTDB), uncovering 24 verified bugs (7 critical, 9 high) spanning zombie ringing, active call hijack, SDP state collisions, screen capture leaks, and WebSocket leaks.
