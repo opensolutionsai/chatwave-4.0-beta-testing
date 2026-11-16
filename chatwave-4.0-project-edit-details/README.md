@@ -41,3 +41,9 @@ This directory contains in-depth documentation of major architectural decisions,
    - **Date & Time**: November 16, 2026 at 18:35 IST
    - **Git Commit**: `fix(presence): prevent Realtime channel leak in listenPeerSupabasePresence using supabase.removeChannel`
    - **Topic**: Replaced incomplete `.unsubscribe()` with `supabase.removeChannel()` in `listenPeerSupabasePresence` cleanup, eliminating permanent channel accumulation and memory bloat during conversation switching.
+
+7. [Issue #007: Duplicate Presence Listeners on Re-subscription Fix](./readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md)
+   - **File**: `readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md`
+   - **Date & Time**: November 16, 2026 at 20:07 IST
+   - **Git Commit**: `fix(presence): prevent duplicate presence listeners on reconnection via supabase.removeChannel`
+   - **Topic**: Upgraded `startSupabasePresence` and `stopSupabasePresence` to asynchronously remove stale `"online-users"` channel instances via `supabase.removeChannel()`, preventing event listener stacking and duplicate query storms.

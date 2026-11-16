@@ -561,51 +561,63 @@ async function trackOnline() {
   }
 }
 
-function startSupabasePresence() {
+async function startSupabasePresence() {
   if (!currentUser || isSubscribing) return;
   isSubscribing = true;
 
-  if (presenceChannel) {
-    try { presenceChannel.unsubscribe(); } catch {}
-    presenceChannel = null;
-  }
-
-  presenceChannel = supabase.channel("online-users", {
-    config: { presence: { key: `${currentUser.uid}:${clientSessionId}` } }
-  });
-
-  const onPresenceUpdate = () => {
-    if (currentPeer && currentPeer.id && !currentPeer.isGroup) {
-      syncPeerPresenceState(currentPeer.id);
-    }
-  };
-
-  presenceChannel
-    .on("presence", { event: "sync" }, onPresenceUpdate)
-    .on("presence", { event: "join" }, onPresenceUpdate)
-    .on("presence", { event: "leave" }, onPresenceUpdate)
-    .subscribe(async (status) => {
-      isSubscribing = false;
-      if (status === "SUBSCRIBED") {
-        if (isTabVisible()) {
-          await trackOnline();
-          await reportPresenceDb(true);
-        }
-        if (currentPeer && currentPeer.id && !currentPeer.isGroup) {
-          syncPeerPresenceState(currentPeer.id);
-        }
+  try {
+    if (presenceChannel) {
+      try {
+        await supabase.removeChannel(presenceChannel);
+      } catch (err) {
+        console.warn("Failed to remove existing presence channel:", err);
       }
+      presenceChannel = null;
+    }
+
+    presenceChannel = supabase.channel("online-users", {
+      config: { presence: { key: `${currentUser.uid}:${clientSessionId}` } }
     });
+
+    const onPresenceUpdate = () => {
+      if (currentPeer && currentPeer.id && !currentPeer.isGroup) {
+        syncPeerPresenceState(currentPeer.id);
+      }
+    };
+
+    presenceChannel
+      .on("presence", { event: "sync" }, onPresenceUpdate)
+      .on("presence", { event: "join" }, onPresenceUpdate)
+      .on("presence", { event: "leave" }, onPresenceUpdate)
+      .subscribe(async (status) => {
+        isSubscribing = false;
+        if (status === "SUBSCRIBED") {
+          if (isTabVisible()) {
+            await trackOnline();
+            await reportPresenceDb(true);
+          }
+          if (currentPeer && currentPeer.id && !currentPeer.isGroup) {
+            syncPeerPresenceState(currentPeer.id);
+          }
+        }
+      });
+  } catch (err) {
+    isSubscribing = false;
+    console.error("Error setting up presence channel:", err);
+  }
 }
 
 function stopSupabasePresence() {
   if (presenceChannel) {
     try {
       presenceChannel.untrack();
-      presenceChannel.unsubscribe();
+      supabase.removeChannel(presenceChannel).catch((err) => {
+        console.warn("Failed to remove presence channel on stop:", err);
+      });
     } catch {}
     presenceChannel = null;
   }
+  isSubscribing = false;
   reportPresenceDb(false);
 }
 
