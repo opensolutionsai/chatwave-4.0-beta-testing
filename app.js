@@ -1346,7 +1346,11 @@ function listenPeerSupabasePresence(peerId) {
     .subscribe();
 
   return () => {
-    try { subChannel.unsubscribe(); } catch {}
+    if (subChannel) {
+      supabase.removeChannel(subChannel).catch((err) => {
+        console.warn("Failed to remove peer presence channel:", err);
+      });
+    }
   };
 }
 
