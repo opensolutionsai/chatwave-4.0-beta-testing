@@ -495,6 +495,47 @@ function isTabVisible() {
   return document.visibilityState === 'visible';
 }
 
+function markTabActiveLocally() {
+  if (!currentUser) return;
+  try {
+    localStorage.setItem(`cw_active_${currentUser.uid}`, Date.now().toString());
+    localStorage.setItem(`cw_session_${currentUser.uid}`, clientSessionId);
+  } catch {}
+}
+
+function hasOtherActiveSessions() {
+  if (!currentUser) return false;
+
+  // 1. Check in-memory Supabase presence state (covers other tabs and other devices)
+  if (presenceChannel) {
+    try {
+      const state = presenceChannel.presenceState();
+      for (const key in state) {
+        const metas = state[key];
+        if (!metas || !Array.isArray(metas)) continue;
+        for (const m of metas) {
+          if (m.uid === currentUser.uid && m.session !== clientSessionId && m.online === true) {
+            return true;
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("hasOtherActiveSessions check error:", e);
+    }
+  }
+
+  // 2. Check same-browser cross-tab local storage fallback
+  try {
+    const lastActive = parseInt(localStorage.getItem(`cw_active_${currentUser.uid}`) || '0', 10);
+    const activeSession = localStorage.getItem(`cw_session_${currentUser.uid}`);
+    if (activeSession && activeSession !== clientSessionId && (Date.now() - lastActive < 30000)) {
+      return true;
+    }
+  } catch {}
+
+  return false;
+}
+
 async function reportPresenceDb(isOnline) {
   if (!currentUser) return;
   const nowIso = new Date().toISOString();
@@ -517,6 +558,7 @@ async function reportPresenceDb(isOnline) {
 
 function sendBeaconOffline() {
   if (!currentUser) return;
+  if (hasOtherActiveSessions()) return;
   const nowIso = new Date().toISOString();
   const url = `${SUPABASE_URL}/rest/v1/user_presence?apikey=${SUPABASE_ANON_KEY}`;
   const payload = JSON.stringify({
@@ -624,6 +666,7 @@ function stopSupabasePresence() {
 // ── TAB & FOCUS LIFECYCLE HANDLERS ──
 function handleTabActive() {
   if (!currentUser) return;
+  markTabActiveLocally();
   if (offlineTimer) {
     clearTimeout(offlineTimer);
     offlineTimer = null;
@@ -658,7 +701,10 @@ function handleTabInactive() {
           });
         } catch {}
       }
-      await reportPresenceDb(false);
+      // ONLY update database to offline if no other tab or device is actively online!
+      if (!hasOtherActiveSessions()) {
+        await reportPresenceDb(false);
+      }
     }
   }, 3000);
 }
@@ -685,6 +731,7 @@ window.addEventListener('beforeunload', () => {
 // Periodic heartbeat (every 25s) to guarantee presence channel stays joined
 setInterval(() => {
   if (currentUser && document.visibilityState === 'visible') {
+    markTabActiveLocally();
     if (!presenceChannel || presenceChannel.state !== 'joined') {
       startSupabasePresence();
     } else {
