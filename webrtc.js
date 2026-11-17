@@ -322,10 +322,12 @@ export async function acceptCall(callId, currentUserId) {
         });
       }
       activeCallChannel
-        .on('broadcast', { event: 'call-signal' }, (payload) => {
-          if (payload?.type === 'hangup') {
+        .on('broadcast', { event: 'call-signal' }, (event) => {
+          const payload = event?.payload || event;
+          if (!payload) return;
+          if (payload.type === 'hangup' || payload.type === 'decline') {
             cleanUpCall();
-            uiCallbacks.onCallEnded("ended");
+            uiCallbacks.onCallEnded(payload.type === 'decline' ? 'declined' : 'ended');
           }
         })
         .subscribe((status) => {
