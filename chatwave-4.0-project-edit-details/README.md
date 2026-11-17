@@ -83,3 +83,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 17:36 IST
     - **Git Commit**: `68a0f87` (`fix(webrtc): prevent zombie ringing on caller cancellation via dual-path signal (SC-02)`)
     - **Topic**: Prevented callee from ringing indefinitely on caller cancellation using dual-path cancellation signal (direct Supabase broadcast to user-call and Firestore query removal detection), background push notification dismissal, and channel leak prevention.
+
+14. [Issue #014: Busy State Guard & Ongoing Call Protection Fix](./533a6e3-2026-11-17-18-04-busy-state-guard-fix.md)
+    - **File**: `533a6e3-2026-11-17-18-04-busy-state-guard-fix.md`
+    - **Date & Time**: November 17, 2026 at 18:04 IST
+    - **Git Commit**: `533a6e3` (`fix(webrtc): add busy state guard to prevent incoming calls from destroying active calls (SC-03)`)
+    - **Topic**: Prevented incoming third-party calls from hijacking UI and destroying active ongoing calls by introducing busy state detection, auto-decline with "busy" reason over Supabase/Firestore, caller busy feedback, and deduplicated logging.
