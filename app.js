@@ -649,18 +649,24 @@ async function startSupabasePresence() {
   }
 }
 
-function stopSupabasePresence() {
+async function stopSupabasePresence(shouldReportDb = true) {
   if (presenceChannel) {
     try {
       presenceChannel.untrack();
-      supabase.removeChannel(presenceChannel).catch((err) => {
-        console.warn("Failed to remove presence channel on stop:", err);
-      });
-    } catch {}
+      await supabase.removeChannel(presenceChannel);
+    } catch (err) {
+      console.warn("Failed to remove presence channel on stop:", err);
+    }
     presenceChannel = null;
   }
   isSubscribing = false;
-  reportPresenceDb(false);
+  if (shouldReportDb && currentUser && cachedFirebaseToken && !hasOtherActiveSessions()) {
+    try {
+      await reportPresenceDb(false);
+    } catch (err) {
+      console.warn("Failed to report presence offline on stop:", err);
+    }
+  }
 }
 
 // ── TAB & FOCUS LIFECYCLE HANDLERS ──
@@ -741,13 +747,39 @@ setInterval(() => {
 }, 25000);
 
 window.doLogout = async () => {
-  sendBeaconOffline();
-  stopSupabasePresence();
+  // 1. Report offline to PostgreSQL while still authenticated with valid JWT
+  try {
+    if (!hasOtherActiveSessions()) {
+      await Promise.race([
+        reportPresenceDb(false),
+        new Promise(resolve => setTimeout(resolve, 2500))
+      ]);
+    }
+  } catch (err) {
+    console.warn("Logout presence report error:", err);
+  }
+
+  // 2. Tear down Supabase Realtime channel without triggering a redundant DB write
+  await stopSupabasePresence(false);
+
+  // 3. Clear token refresh timer
   if (tokenRefreshTimer) {
     clearInterval(tokenRefreshTimer);
     tokenRefreshTimer = null;
   }
+
+  // 4. Remove local active-tab markers
+  if (currentUser) {
+    try {
+      localStorage.removeItem(`cw_active_${currentUser.uid}`);
+      localStorage.removeItem(`cw_session_${currentUser.uid}`);
+    } catch {}
+  }
+
+  // 5. Clear cached token
   cachedFirebaseToken = null;
+
+  // 6. Sign out from Firebase Auth
   await signOut(auth);
 };
 
@@ -827,7 +859,7 @@ onAuthStateChanged(auth, async (user) => {
       tokenRefreshTimer = null;
     }
     cachedFirebaseToken = null;
-    stopSupabasePresence();
+    stopSupabasePresence(false);
     stopIncomingCallsListener();
     endActiveCallUI();
     currentUser = null;
