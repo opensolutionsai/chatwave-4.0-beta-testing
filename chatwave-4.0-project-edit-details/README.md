@@ -95,3 +95,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 18:31 IST
     - **Git Commit**: `e6103e6` (`fix(webrtc): prevent ghost ringing call on early cancellation during ICE gathering (SC-04)`)
     - **Topic**: Prevented early caller cancellation from spawning ghost ringing calls on callee devices by introducing early-abort ICE promise resolution, top-level ID initialization, and in-flight cancellation checkpoints before Firestore/Supabase dispatch.
+
+16. [Issue #016: Firestore Security Rule Status Mismatch for 'busy' Fix](./ad7db18-2026-11-17-19-10-firestore-rules-busy-status-mismatch-fix.md)
+    - **File**: `ad7db18-2026-11-17-19-10-firestore-rules-busy-status-mismatch-fix.md`
+    - **Date & Time**: November 17, 2026 at 19:10 IST
+    - **Git Commit**: `ad7db18` (`fix(firestore): allow 'busy' call status transition in security rules and webrtc engine (SC-05)`)
+    - **Topic**: Synchronized Cloud Firestore Security Rules and WebRTC client engine to authorize the 'busy' call status transition for callees, preventing PERMISSION_DENIED errors and ensuring fallback parity for caller busy notifications.
