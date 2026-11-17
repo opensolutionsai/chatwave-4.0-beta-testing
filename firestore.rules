@@ -52,7 +52,7 @@ service cloud.firestore {
     //   - calleeEmail: string (optional)
     //   - offer: map (required, immutable) - WebRTC SDP offer { sdp: string, type: 'offer' }
     //   - answer: map (optional) - WebRTC SDP answer { sdp: string, type: 'answer' }
-    //   - status: string (required) - 'ringing' | 'accepted' | 'declined' | 'ended'
+    //   - status: string (required) - 'ringing' | 'accepted' | 'declined' | 'ended' | 'busy'
     //   - callType: string (required, immutable) - 'voice' | 'video'
     //   - duration: number (optional) - Call duration in seconds
     //   - createdAt: timestamp (required, immutable)
@@ -150,7 +150,7 @@ service cloud.firestore {
                       request.resource.data.offer.sdp == resource.data.offer.sdp &&
                       request.resource.data.offer.type == resource.data.offer.type &&
                       // Status must be one of the recognized states
-                      request.resource.data.status in ["ringing", "accepted", "declined", "ended"] &&
+                      request.resource.data.status in ["ringing", "accepted", "declined", "ended", "busy"] &&
                       // Valid state transition logic
                       (
                         // Acceptance by callee (with valid answer SDP)
@@ -160,9 +160,9 @@ service cloud.firestore {
                          request.resource.data.answer is map &&
                          request.resource.data.answer.type == "answer" &&
                          request.resource.data.answer.sdp is string) ||
-                        // Rejection / Decline by callee
+                        // Rejection / Decline or Busy by callee
                         (resource.data.status == "ringing" &&
-                         request.resource.data.status == "declined" &&
+                         request.resource.data.status in ["declined", "busy"] &&
                          request.auth.uid == resource.data.calleeId) ||
                         // Terminate / Cancel by either participant
                         (request.resource.data.status == "ended")

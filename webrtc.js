@@ -313,10 +313,12 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
         }
       }
 
-      // Handle call rejected/declined
-      if (data.status === "declined" || data.status === "ended") {
+      // Handle call rejected/declined/busy
+      if (data.status === "declined" || data.status === "ended" || data.status === "busy") {
         cleanUpCall();
-        const endReason = data.status === "declined" ? (data.reason || 'declined') : data.status;
+        const endReason = data.status === "busy"
+          ? "busy"
+          : (data.status === "declined" ? (data.reason || 'declined') : data.status);
         uiCallbacks.onCallEnded(endReason);
       }
     });
@@ -467,7 +469,9 @@ export async function declineCall(callId, reason = "declined") {
       });
     }
     const callRef = doc(db, "calls", callId);
-    const updatePayload = { status: "declined" };
+    const updatePayload = {
+      status: reason === "busy" ? "busy" : "declined"
+    };
     if (reason && reason !== "declined") {
       updatePayload.reason = reason;
     }
