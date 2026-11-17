@@ -3244,6 +3244,7 @@ document.addEventListener("click", (e) => {
 // ==========================================================================
 
 let incomingCallsListener = null;
+let incomingUserCallChannel = null;
 let currentIncomingCallId = null;
 let currentIncomingCallData = null;
 let activeCallType = "video";
@@ -3499,14 +3500,23 @@ function startIncomingCallsListener(userId) {
         currentIncomingCallId = callId;
         currentIncomingCallData = callData;
         showIncomingCallUI(callData);
+      } else if (change.type === "removed") {
+        if (currentIncomingCallId === change.doc.id) {
+          endActiveCallUI();
+          toast("Call cancelled by caller", "info");
+        }
       }
     });
   });
 
   // 2. Supabase Realtime Channel (Zero-Latency WebSockets signaling)
   if (supabase) {
-    const userCallChannel = supabase.channel(`user-call:${userId}`);
-    userCallChannel
+    if (incomingUserCallChannel) {
+      supabase.removeChannel(incomingUserCallChannel).catch(() => {});
+      incomingUserCallChannel = null;
+    }
+    incomingUserCallChannel = supabase.channel(`user-call:${userId}`);
+    incomingUserCallChannel
       .on('broadcast', { event: 'incoming-call' }, ({ payload }) => {
         if (!payload || !payload.callId) return;
         if (myBlockedUsers.includes(payload.callerId)) {
@@ -3518,6 +3528,12 @@ function startIncomingCallsListener(userId) {
         currentIncomingCallData = payload;
         showIncomingCallUI(payload);
       })
+      .on('broadcast', { event: 'call-cancelled' }, ({ payload }) => {
+        if (payload && currentIncomingCallId === payload.callId) {
+          endActiveCallUI();
+          toast("Call cancelled by caller", "info");
+        }
+      })
       .subscribe();
   }
 }
@@ -3526,6 +3542,10 @@ function stopIncomingCallsListener() {
   if (incomingCallsListener) {
     incomingCallsListener();
     incomingCallsListener = null;
+  }
+  if (incomingUserCallChannel && supabase) {
+    supabase.removeChannel(incomingUserCallChannel).catch(() => {});
+    incomingUserCallChannel = null;
   }
 }
 
@@ -3745,6 +3765,13 @@ function endActiveCallUI() {
   const vidOffIcon = btnVideo?.querySelector(".icon-video-off");
   if (vidIcon) vidIcon.classList.remove("hidden");
   if (vidOffIcon) vidOffIcon.classList.add("hidden");
+
+  if (currentIncomingCallId && swRegistration && swRegistration.active) {
+    swRegistration.active.postMessage({
+      type: 'DISMISS_NOTIFICATION',
+      tag: `call-${currentIncomingCallId}`
+    });
+  }
 
   currentIncomingCallId = null;
   currentIncomingCallData = null;

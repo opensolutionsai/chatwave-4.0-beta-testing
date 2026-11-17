@@ -34,6 +34,8 @@ let localStream = null;
 let remoteStream = null;
 let peerConnection = null;
 let currentCallId = null;
+let currentCalleeId = null;
+let isCallAnswered = false;
 let dataChannel = null;
 let activeCallChannel = null;
 
@@ -137,6 +139,8 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
     // Create Call document in Firestore
     const callRef = doc(collection(db, "calls"));
     currentCallId = callRef.id;
+    currentCalleeId = calleeUser.id || calleeUser.uid;
+    isCallAnswered = false;
 
     // Create SDP Offer
     const offerDescription = await peerConnection.createOffer();
@@ -196,6 +200,7 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
             try {
               const answerDescription = new RTCSessionDescription(payload.answer);
               await peerConnection.setRemoteDescription(answerDescription);
+              isCallAnswered = true;
               uiCallbacks.onCallAccepted();
             } catch (e) {
               console.warn("Supabase answer error:", e);
@@ -220,6 +225,9 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
               createdAt: Date.now()
             }
           });
+          setTimeout(() => {
+            supabase.removeChannel(calleeSignalChannel).catch(() => {});
+          }, 1000);
         }
       });
     }
@@ -234,6 +242,7 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
         try {
           const answerDescription = new RTCSessionDescription(data.answer);
           await peerConnection.setRemoteDescription(answerDescription);
+          isCallAnswered = true;
           uiCallbacks.onCallAccepted();
         } catch (e) {
           console.warn("Firestore answer error:", e);
@@ -261,6 +270,7 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
 export async function acceptCall(callId, currentUserId) {
   try {
     currentCallId = callId;
+    isCallAnswered = true;
 
     const callRef = doc(db, "calls", callId);
     const callDoc = await getDoc(callRef);
@@ -398,6 +408,10 @@ export async function hangUpCall(duration = null) {
     cleanUpCall();
     return;
   }
+  const callIdToCancel = currentCallId;
+  const calleeIdToNotify = currentCalleeId;
+  const wasAnswered = isCallAnswered;
+
   try {
     if (supabase && activeCallChannel) {
       activeCallChannel.send({
@@ -406,7 +420,25 @@ export async function hangUpCall(duration = null) {
         payload: { type: 'hangup' }
       });
     }
-    const callRef = doc(db, "calls", currentCallId);
+
+    // If caller cancels while call is still ringing, notify callee directly
+    if (supabase && !wasAnswered && calleeIdToNotify) {
+      const calleeSignalChannel = supabase.channel(`user-call:${calleeIdToNotify}`);
+      calleeSignalChannel.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          calleeSignalChannel.send({
+            type: 'broadcast',
+            event: 'call-cancelled',
+            payload: { callId: callIdToCancel }
+          });
+          setTimeout(() => {
+            supabase.removeChannel(calleeSignalChannel).catch(() => {});
+          }, 1000);
+        }
+      });
+    }
+
+    const callRef = doc(db, "calls", callIdToCancel);
     const updates = { status: "ended" };
     if (duration !== null) {
       updates.duration = duration;
@@ -504,7 +536,11 @@ export function cleanUpCall() {
   }
 
   if (activeCallChannel) {
-    activeCallChannel.unsubscribe();
+    if (supabase) {
+      supabase.removeChannel(activeCallChannel).catch(() => {});
+    } else {
+      activeCallChannel.unsubscribe();
+    }
     activeCallChannel = null;
   }
 
@@ -514,6 +550,8 @@ export function cleanUpCall() {
   }
 
   currentCallId = null;
+  currentCalleeId = null;
+  isCallAnswered = false;
 }
 
 /**

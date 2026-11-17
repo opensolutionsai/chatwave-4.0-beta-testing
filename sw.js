@@ -17,6 +17,13 @@ self.addEventListener('message', (event) => {
       vibrate: [200, 100, 200],
       data: { url: self.location.origin }
     });
+  } else if (event.data && event.data.type === 'DISMISS_NOTIFICATION') {
+    const { tag } = event.data;
+    if (tag) {
+      self.registration.getNotifications({ tag }).then((notifications) => {
+        notifications.forEach((n) => n.close());
+      });
+    }
   }
 });
 
