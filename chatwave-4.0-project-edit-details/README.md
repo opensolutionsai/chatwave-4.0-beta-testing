@@ -77,3 +77,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 12:55 IST
     - **Git Commit**: `be7f103` (`fix(webrtc): fix callee Supabase call-signal event envelope mismatch (SC-01)`)
     - **Topic**: Normalized Supabase Realtime broadcast message payload unpacking in acceptCall, enabling instantaneous (<50ms) callee call teardown on caller hangup over WebSocket.
+
+13. [Issue #013: Zombie Ringing Call Cancellation Fix (Dual-Path Signal)](./68a0f87-2026-11-17-17-36-zombie-call-cancellation-fix.md)
+    - **File**: `68a0f87-2026-11-17-17-36-zombie-call-cancellation-fix.md`
+    - **Date & Time**: November 17, 2026 at 17:36 IST
+    - **Git Commit**: `68a0f87` (`fix(webrtc): prevent zombie ringing on caller cancellation via dual-path signal (SC-02)`)
+    - **Topic**: Prevented callee from ringing indefinitely on caller cancellation using dual-path cancellation signal (direct Supabase broadcast to user-call and Firestore query removal detection), background push notification dismissal, and channel leak prevention.
