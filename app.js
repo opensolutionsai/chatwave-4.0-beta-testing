@@ -3467,8 +3467,17 @@ window.startCall = async function(callType = "video") {
 
   try {
     const callId = await startWebRTCCall(currentUser, currentPeer, callType);
-    activeCallSessionId = callId;
+    if (!callId) {
+      return;
+    }
+    if (activeCallIsHost) {
+      activeCallSessionId = callId;
+    }
   } catch (err) {
+    if (err.name === 'AbortError' || err.message === 'Call cancelled by user') {
+      console.log("[Calls] Outgoing call cancelled before connect.");
+      return;
+    }
     console.error("startCall error:", err);
     toast("Call failed: " + err.message, "err");
     endActiveCallUI();

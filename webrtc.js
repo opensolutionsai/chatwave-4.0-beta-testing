@@ -36,6 +36,9 @@ let peerConnection = null;
 let currentCallId = null;
 let currentCalleeId = null;
 let isCallAnswered = false;
+let isCallStarting = false;
+let activeStartingCallId = null;
+let cancelIceGathering = null;
 let dataChannel = null;
 let activeCallChannel = null;
 
@@ -128,40 +131,87 @@ function setupDataChannel(channel) {
  * Initiates an outgoing call using Dual Signaling (Firebase + Supabase)
  */
 export async function startCall(callerUser, calleeUser, callType = "video") {
+  // Create Call document reference in Firestore right at the top
+  const callRef = doc(collection(db, "calls"));
+  const thisCallId = callRef.id;
+
+  currentCallId = thisCallId;
+  currentCalleeId = calleeUser.id || calleeUser.uid;
+  isCallAnswered = false;
+  isCallStarting = true;
+  activeStartingCallId = thisCallId;
+
+  const checkAborted = () => {
+    return !isCallStarting || activeStartingCallId !== thisCallId || currentCallId !== thisCallId;
+  };
+
   try {
     const media = await initializeMedia(callType);
+
+    // Checkpoint 1: User may have cancelled while waiting for camera/mic permissions
+    if (checkAborted()) {
+      console.log("[WebRTC] Call aborted during media initialization");
+      cleanUpCall();
+      const abortErr = new Error("Call cancelled by user");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
     setupPeerConnection();
 
     // Create Data Channel
     dataChannel = peerConnection.createDataChannel("chat");
     setupDataChannel(dataChannel);
 
-    // Create Call document in Firestore
-    const callRef = doc(collection(db, "calls"));
-    currentCallId = callRef.id;
-    currentCalleeId = calleeUser.id || calleeUser.uid;
-    isCallAnswered = false;
-
     // Create SDP Offer
     const offerDescription = await peerConnection.createOffer();
     await peerConnection.setLocalDescription(offerDescription);
 
+    // Checkpoint 2: User may have cancelled during SDP offer creation
+    if (checkAborted() || !peerConnection) {
+      console.log("[WebRTC] Call aborted during SDP offer creation");
+      cleanUpCall();
+      const abortErr = new Error("Call cancelled by user");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
     // Wait for ICE candidate gathering to finish completely (Bulk ICE pattern from NexCall)
     if (peerConnection.iceGatheringState !== "complete") {
       await new Promise((resolve) => {
-        const checkState = () => {
-          if (peerConnection.iceGatheringState === "complete") {
+        let isDone = false;
+        const done = () => {
+          if (isDone) return;
+          isDone = true;
+          if (peerConnection) {
             peerConnection.removeEventListener("icegatheringstatechange", checkState);
-            resolve();
+          }
+          clearTimeout(safetyTimeout);
+          cancelIceGathering = null;
+          resolve();
+        };
+
+        cancelIceGathering = done;
+
+        const checkState = () => {
+          if (peerConnection?.iceGatheringState === "complete") {
+            done();
           }
         };
-        peerConnection.addEventListener("icegatheringstatechange", checkState);
+
+        peerConnection?.addEventListener("icegatheringstatechange", checkState);
         // Safety timeout of 2.5s
-        setTimeout(() => {
-          peerConnection.removeEventListener("icegatheringstatechange", checkState);
-          resolve();
-        }, 2500);
+        const safetyTimeout = setTimeout(done, 2500);
       });
+    }
+
+    // Checkpoint 3: User may have cancelled during 2.5s ICE gathering
+    if (checkAborted() || !peerConnection) {
+      console.log("[WebRTC] Call aborted during ICE gathering");
+      cleanUpCall();
+      const abortErr = new Error("Call cancelled by user");
+      abortErr.name = "AbortError";
+      throw abortErr;
     }
 
     const offer = {
@@ -186,6 +236,19 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
 
     // 1. Write Call metadata to Firestore RTDB
     await setDoc(callRef, callPayload);
+
+    // Checkpoint 4: User may have cancelled while Firestore write was resolving
+    if (checkAborted()) {
+      console.log("[WebRTC] Call aborted during Firestore write");
+      updateDoc(callRef, { status: "ended" }).catch(() => {});
+      cleanUpCall();
+      const abortErr = new Error("Call cancelled by user");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    isCallStarting = false;
+    activeStartingCallId = null;
 
     // 2. Broadcast call-invite over Supabase Realtime channel for zero-latency alert
     if (supabase) {
@@ -260,6 +323,10 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
 
     return currentCallId;
   } catch (err) {
+    if (err.name === 'AbortError' || err.message === 'Call cancelled by user') {
+      cleanUpCall();
+      throw err;
+    }
     console.error("Error starting call:", err);
     cleanUpCall();
     throw err;
@@ -414,7 +481,16 @@ export async function declineCall(callId, reason = "declined") {
  * Cancels or terminates the active call
  */
 export async function hangUpCall(duration = null) {
-  if (!currentCallId) {
+  // If ICE gathering or setup is in progress, trip the cancel trigger immediately
+  if (cancelIceGathering) {
+    cancelIceGathering();
+    cancelIceGathering = null;
+  }
+  const wasStarting = isCallStarting;
+  isCallStarting = false;
+  activeStartingCallId = null;
+
+  if (!currentCallId || wasStarting) {
     cleanUpCall();
     return;
   }
@@ -529,6 +605,13 @@ export async function toggleScreenShare(enable, onStopCallback) {
  * Clean up local streams, peer connections, and listeners
  */
 export function cleanUpCall() {
+  if (cancelIceGathering) {
+    cancelIceGathering();
+    cancelIceGathering = null;
+  }
+  isCallStarting = false;
+  activeStartingCallId = null;
+
   if (localStream) {
     localStream.getTracks().forEach(track => track.stop());
     localStream = null;
