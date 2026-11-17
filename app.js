@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, sendEmailVerification, sendPasswordResetEmail, updateProfile, GoogleAuthProvider, signInWithPopup, deleteUser } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, onIdTokenChanged, sendEmailVerification, sendPasswordResetEmail, updateProfile, GoogleAuthProvider, signInWithPopup, deleteUser } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp, writeBatch, limit, Timestamp, increment, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import {
@@ -32,18 +32,88 @@ const db = initializeFirestore(FB, { localCache: persistentLocalCache() });
 const SUPABASE_URL = "https://cejtngzybawccjqlaabq.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_JRfPBYe9BFV5VWKno1km5A_kfwoXyDZ";
 
-// ── SYNCHRONOUS FIREBASE TOKEN CACHE FOR SUPABASE CALLS ──
+// ── SYNCHRONOUS FIREBASE TOKEN CACHE & CROSS-TAB SYNC ──
 let cachedFirebaseToken = null;
+let cachedTokenExpMs = 0;
 let tokenRefreshTimer = null;
+let lastHeartbeatTick = Date.now();
+
+function parseJwtExpMs(token) {
+  if (!token || typeof token !== "string") return 0;
+  try {
+    const parts = token.split(".");
+    if (parts.length !== 3) return 0;
+    const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
+    return (payload.exp || 0) * 1000;
+  } catch {
+    return 0;
+  }
+}
+
+function isTokenFresh(token, bufferMs = 10 * 60 * 1000) {
+  const expMs = parseJwtExpMs(token);
+  return expMs > (Date.now() + bufferMs);
+}
+
+function saveTokenLocally(uid, token) {
+  if (!uid || !token) return;
+  cachedFirebaseToken = token;
+  cachedTokenExpMs = parseJwtExpMs(token);
+  try {
+    localStorage.setItem(`cw_jwt_${uid}`, JSON.stringify({
+      token,
+      exp: cachedTokenExpMs
+    }));
+  } catch {}
+}
+
+function getSynchronousToken(uid) {
+  // 1. If in-memory token is valid (with 30s grace buffer), use it
+  if (cachedFirebaseToken && cachedTokenExpMs > (Date.now() + 30000)) {
+    return cachedFirebaseToken;
+  }
+  // 2. Try loading from cross-tab localStorage (another tab might have refreshed it)
+  if (uid) {
+    try {
+      const raw = localStorage.getItem(`cw_jwt_${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed.token && parsed.exp > (Date.now() + 30000)) {
+          cachedFirebaseToken = parsed.token;
+          cachedTokenExpMs = parsed.exp;
+          return cachedFirebaseToken;
+        }
+      }
+    } catch {}
+  }
+  // 3. Fallback to cachedFirebaseToken
+  return cachedFirebaseToken;
+}
 
 async function getFirebaseToken(forceRefresh = false) {
   if (!auth.currentUser) {
     cachedFirebaseToken = null;
+    cachedTokenExpMs = 0;
     return null;
   }
-  try {
-    cachedFirebaseToken = await auth.currentUser.getIdToken(forceRefresh);
+
+  // If not forcing refresh and in-memory token has >= 5 minutes remaining, reuse
+  if (!forceRefresh && cachedFirebaseToken && isTokenFresh(cachedFirebaseToken, 5 * 60 * 1000)) {
     return cachedFirebaseToken;
+  }
+
+  // Check cross-tab storage before forcing a network roundtrip
+  if (!forceRefresh) {
+    const synced = getSynchronousToken(auth.currentUser.uid);
+    if (synced && isTokenFresh(synced, 5 * 60 * 1000)) {
+      return synced;
+    }
+  }
+
+  try {
+    const token = await auth.currentUser.getIdToken(forceRefresh);
+    saveTokenLocally(auth.currentUser.uid, token);
+    return token;
   } catch (err) {
     console.warn("Could not retrieve Firebase ID token:", err);
     return cachedFirebaseToken;
@@ -62,6 +132,18 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 
 // Initialize WebRTC engine with Firestore and Supabase instances
 initWebRTC({ db, supabase });
+
+// Automatically sync Firebase SDK token refreshes across tabs & memory
+onIdTokenChanged(auth, (user) => {
+  if (user) {
+    user.getIdToken().then(token => {
+      saveTokenLocally(user.uid, token);
+    }).catch(() => {});
+  } else {
+    cachedFirebaseToken = null;
+    cachedTokenExpMs = 0;
+  }
+});
 
 
 
@@ -575,8 +657,9 @@ function sendBeaconOffline() {
   };
 
   // Attach verified Firebase token so Postgres RLS check passes during unload
-  if (cachedFirebaseToken) {
-    headers["Authorization"] = `Bearer ${cachedFirebaseToken}`;
+  const token = getSynchronousToken(currentUser.uid);
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
   }
 
   try {
@@ -715,16 +798,30 @@ function handleTabInactive() {
   }, 3000);
 }
 
+function checkAndRefreshToken() {
+  if (currentUser && !isTokenFresh(cachedFirebaseToken, 10 * 60 * 1000)) {
+    getFirebaseToken(true).catch(() => {});
+  }
+}
+
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') {
+    checkAndRefreshToken();
     handleTabActive();
   } else {
     handleTabInactive();
   }
 });
 
-window.addEventListener('pageshow', handleTabActive);
-window.addEventListener('focus', handleTabActive);
+window.addEventListener('pageshow', () => {
+  checkAndRefreshToken();
+  handleTabActive();
+});
+window.addEventListener('focus', () => {
+  checkAndRefreshToken();
+  handleTabActive();
+});
+window.addEventListener('online', checkAndRefreshToken);
 
 window.addEventListener('pagehide', () => {
   sendBeaconOffline();
@@ -734,14 +831,28 @@ window.addEventListener('beforeunload', () => {
   sendBeaconOffline();
 });
 
-// Periodic heartbeat (every 25s) to guarantee presence channel stays joined
+// Periodic heartbeat (every 25s) to guarantee presence channel stays joined & token stays fresh
 setInterval(() => {
-  if (currentUser && document.visibilityState === 'visible') {
-    markTabActiveLocally();
-    if (!presenceChannel || presenceChannel.state !== 'joined') {
-      startSupabasePresence();
-    } else {
-      trackOnline();
+  const now = Date.now();
+  const elapsed = now - lastHeartbeatTick;
+  lastHeartbeatTick = now;
+
+  // OS Sleep / Wake detection: if elapsed > 35s, machine was suspended or throttled
+  const wasAsleep = elapsed > 35000;
+
+  if (currentUser) {
+    // Proactive token refresh: if machine woke up or token expires within 10 minutes
+    if (wasAsleep || !isTokenFresh(cachedFirebaseToken, 10 * 60 * 1000)) {
+      getFirebaseToken(true).catch(() => {});
+    }
+
+    if (document.visibilityState === 'visible') {
+      markTabActiveLocally();
+      if (!presenceChannel || presenceChannel.state !== 'joined') {
+        startSupabasePresence();
+      } else {
+        trackOnline();
+      }
     }
   }
 }, 25000);
@@ -768,16 +879,18 @@ window.doLogout = async () => {
     tokenRefreshTimer = null;
   }
 
-  // 4. Remove local active-tab markers
+  // 4. Remove local active-tab markers and auth token cache
   if (currentUser) {
     try {
       localStorage.removeItem(`cw_active_${currentUser.uid}`);
       localStorage.removeItem(`cw_session_${currentUser.uid}`);
+      localStorage.removeItem(`cw_jwt_${currentUser.uid}`);
     } catch {}
   }
 
   // 5. Clear cached token
   cachedFirebaseToken = null;
+  cachedTokenExpMs = 0;
 
   // 6. Sign out from Firebase Auth
   await signOut(auth);
@@ -859,6 +972,7 @@ onAuthStateChanged(auth, async (user) => {
       tokenRefreshTimer = null;
     }
     cachedFirebaseToken = null;
+    cachedTokenExpMs = 0;
     stopSupabasePresence(false);
     stopIncomingCallsListener();
     endActiveCallUI();

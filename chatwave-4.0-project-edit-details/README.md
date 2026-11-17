@@ -59,3 +59,9 @@ This directory contains in-depth documentation of major architectural decisions,
    - **Date & Time**: November 17, 2026 at 08:15 IST
    - **Git Commit**: `0bf5b9f` (`fix(presence): prevent logout RLS 401 error by awaiting presence update before token wipe`)
    - **Topic**: Re-ordered logout teardown to await `reportPresenceDb(false)` before clearing authentication credentials, eliminating HTTP 401 RLS errors and redundant sign-out updates.
+
+10. [Issue #010: Database Offline CDC Event Swallowed by Stale In-Memory Presence Fix](./readme-2026-11-17-10-55-stale-presence-cdc-override-fix.md)
+    - **File**: `readme-2026-11-17-10-55-stale-presence-cdc-override-fix.md`
+    - **Date & Time**: November 17, 2026 at 10:55 IST
+    - **Git Commit**: `b8cb47d` (`fix(presence): reconcile Postgres CDC offline updates with in-memory presence (UP-05)`)
+    - **Topic**: Reconciled PostgreSQL CDC offline events with in-memory Phoenix presence using temporal timestamp checks, eliminating 15–30 second presence ghosting on tab close and initial chat open.
