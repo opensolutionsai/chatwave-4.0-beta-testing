@@ -1,6 +1,6 @@
 # Issue & Architecture Log #001: Hybrid Auth & Supabase RLS Fix
 
-**Document Name**: `readme-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md`  
+**Document Name**: `69337d4-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md`  
 **Date**: November 13, 2026  
 **Time**: 17:25 IST (05:25 PM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  

@@ -1,6 +1,6 @@
 # Issue & Architecture Log #010: Database Offline CDC Event Swallowed by Stale In-Memory Presence Fix
 
-**Document Name**: `readme-2026-11-17-10-55-stale-presence-cdc-override-fix.md`  
+**Document Name**: `b8cb47d-2026-11-17-10-55-stale-presence-cdc-override-fix.md`  
 **Date**: November 17, 2026  
 **Time**: 10:55 IST (10:55 AM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  

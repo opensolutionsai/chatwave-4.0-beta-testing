@@ -1,6 +1,6 @@
 # Issue & Architecture Log #008: Multi-Tab Presence Race Condition Fix
 
-**Document Name**: `readme-2026-11-16-20-45-multi-tab-presence-race-fix.md`  
+**Document Name**: `2e823e1-2026-11-16-20-45-multi-tab-presence-race-fix.md`  
 **Date**: November 16, 2026  
 **Time**: 20:45 IST (08:45 PM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  

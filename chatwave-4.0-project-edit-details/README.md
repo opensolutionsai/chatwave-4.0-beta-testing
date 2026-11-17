@@ -6,62 +6,68 @@ This directory contains in-depth documentation of major architectural decisions,
 
 ### Index of Records
 
-1. [Issue #001: Hybrid Auth & Supabase RLS Fix](./readme-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md)
-   - **File**: `readme-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md`
+1. [Issue #001: Hybrid Auth & Supabase RLS Fix](./69337d4-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md)
+   - **File**: `69337d4-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md`
    - **Date & Time**: November 13, 2026 at 17:25 IST
    - **Git Commit**: `69337d4` / `71c06f1`
    - **Topic**: Complete resolution of Firebase Auth + Supabase Third-Party Auth integration, eliminating RLS 401 errors, SQL policies, authenticated keepalive tab-close beacons, and zero-Firestore-write presence.
 
-2. [Issue #002: New Group Modal ReferenceError Fix](./readme-2026-11-13-18-53-new-group-modal-reference-error-fix.md)
-   - **File**: `readme-2026-11-13-18-53-new-group-modal-reference-error-fix.md`
+2. [Issue #002: New Group Modal ReferenceError Fix](./7582bac-2026-11-13-18-53-new-group-modal-reference-error-fix.md)
+   - **File**: `7582bac-2026-11-13-18-53-new-group-modal-reference-error-fix.md`
    - **Date & Time**: November 13, 2026 at 18:53 IST
    - **Git Commit**: `7582bac`
    - **Topic**: Fixed critical bug in group creation flow caused by missing `newGroupPhotoURL` declaration in ES module strict mode, unblocking the "+ New Group" modal.
 
-3. [Feature #003: End-to-End Encrypted Voice Messaging](./readme-2026-11-13-21-42-end-to-end-encrypted-voice-messaging.md)
-   - **File**: `readme-2026-11-13-21-42-end-to-end-encrypted-voice-messaging.md`
+3. [Feature #003: End-to-End Encrypted Voice Messaging](./b38ac48-2026-11-13-21-42-end-to-end-encrypted-voice-messaging.md)
+   - **File**: `b38ac48-2026-11-13-21-42-end-to-end-encrypted-voice-messaging.md`
    - **Date & Time**: November 13, 2026 at 21:42 IST
    - **Git Commit**: `b38ac48`
    - **Topic**: Full client-side AES-GCM encrypted voice notes with WhatsApp-style smooth recording bar, pause-state waveform synchronization, modern player cards, speed controls, seek bars, and Supabase 7-day auto-purge life cycle.
 
-4. [Bugfix #004: Voice Recording Pause & Resume Support](./readme-2026-11-15-13-12-voice-recording-pause-resume-fix.md)
-   - **File**: `readme-2026-11-15-13-12-voice-recording-pause-resume-fix.md`
+4. [Bugfix #004: Voice Recording Pause & Resume Support](./e95967e-2026-11-15-13-12-voice-recording-pause-resume-fix.md)
+   - **File**: `e95967e-2026-11-15-13-12-voice-recording-pause-resume-fix.md`
    - **Date & Time**: November 15, 2026 at 13:12 IST
    - **Git Commit**: `e95967e`
    - **Topic**: Enabled non-destructive voice recording pause and resume using native MediaRecorder state methods, UI state synchronization, and chunk assembly across paused sessions.
 
-5. [Audit #005: WebRTC Dual Signaling & Media Lifecycle Bug Registry](./readme-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md)
-   - **File**: `readme-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md`
+5. [Audit #005: WebRTC Dual Signaling & Media Lifecycle Bug Registry](./d459afa-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md)
+   - **File**: `d459afa-2026-11-15-13-55-webrtc-dual-signaling-audit-and-bug-registry.md`
    - **Date & Time**: November 15, 2026 at 13:55 IST
    - **Audit Method**: Distributed Swarm (`signaling`, `media`, `app_ui`, `verifier`, `monitor`)
    - **Topic**: Comprehensive code audit of WebRTC dual signaling (Supabase Realtime Broadcast + Firebase Firestore/RTDB), uncovering 24 verified bugs (7 critical, 9 high) spanning zombie ringing, active call hijack, SDP state collisions, screen capture leaks, and WebSocket leaks.
 
-6. [Issue #006: Peer Presence Realtime Channel Leak Fix](./readme-2026-11-16-18-35-peer-presence-channel-leak-fix.md)
-   - **File**: `readme-2026-11-16-18-35-peer-presence-channel-leak-fix.md`
+6. [Issue #006: Peer Presence Realtime Channel Leak Fix](./4b13af5-2026-11-16-18-35-peer-presence-channel-leak-fix.md)
+   - **File**: `4b13af5-2026-11-16-18-35-peer-presence-channel-leak-fix.md`
    - **Date & Time**: November 16, 2026 at 18:35 IST
    - **Git Commit**: `4b13af5` (`fix(presence): prevent Realtime channel leak in listenPeerSupabasePresence using supabase.removeChannel`)
    - **Topic**: Replaced incomplete `.unsubscribe()` with `supabase.removeChannel()` in `listenPeerSupabasePresence` cleanup, eliminating permanent channel accumulation and memory bloat during conversation switching.
 
-7. [Issue #007: Duplicate Presence Listeners on Re-subscription Fix](./readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md)
-   - **File**: `readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md`
+7. [Issue #007: Duplicate Presence Listeners on Re-subscription Fix](./d6b1949-2026-11-16-20-07-duplicate-presence-listeners-fix.md)
+   - **File**: `d6b1949-2026-11-16-20-07-duplicate-presence-listeners-fix.md`
    - **Date & Time**: November 16, 2026 at 20:07 IST
    - **Git Commit**: `d6b1949` (`fix(presence): prevent duplicate presence listeners on reconnection via supabase.removeChannel`)
    - **Topic**: Upgraded `startSupabasePresence` and `stopSupabasePresence` to asynchronously remove stale `"online-users"` channel instances via `supabase.removeChannel()`, preventing event listener stacking and duplicate query storms.
 
-8. [Issue #008: Multi-Tab Presence Race Condition Fix](./readme-2026-11-16-20-45-multi-tab-presence-race-fix.md)
-   - **File**: `readme-2026-11-16-20-45-multi-tab-presence-race-fix.md`
+8. [Issue #008: Multi-Tab Presence Race Condition Fix](./2e823e1-2026-11-16-20-45-multi-tab-presence-race-fix.md)
+   - **File**: `2e823e1-2026-11-16-20-45-multi-tab-presence-race-fix.md`
    - **Date & Time**: November 16, 2026 at 20:45 IST
    - **Git Commit**: `2e823e1` (`fix(presence): prevent multi-tab race condition overwriting presence to offline`)
    - **Topic**: Introduced multi-session awareness via Supabase Realtime in-memory presenceState and intra-browser localStorage tracking, ensuring background or closing tabs never overwrite an active session's online state in PostgreSQL.
 
-9. [Issue #009: Logout RLS 401 Error via Premature Token Nullification Fix](./readme-2026-11-17-08-15-logout-rls-token-nullification-fix.md)
-   - **File**: `readme-2026-11-17-08-15-logout-rls-token-nullification-fix.md`
+9. [Issue #009: Logout RLS 401 Error via Premature Token Nullification Fix](./0bf5b9f-2026-11-17-08-15-logout-rls-token-nullification-fix.md)
+   - **File**: `0bf5b9f-2026-11-17-08-15-logout-rls-token-nullification-fix.md`
    - **Date & Time**: November 17, 2026 at 08:15 IST
    - **Git Commit**: `0bf5b9f` (`fix(presence): prevent logout RLS 401 error by awaiting presence update before token wipe`)
    - **Topic**: Re-ordered logout teardown to await `reportPresenceDb(false)` before clearing authentication credentials, eliminating HTTP 401 RLS errors and redundant sign-out updates.
 
-10. [Issue #010: Database Offline CDC Event Swallowed by Stale In-Memory Presence Fix](./readme-2026-11-17-10-55-stale-presence-cdc-override-fix.md)
-    - **File**: `readme-2026-11-17-10-55-stale-presence-cdc-override-fix.md`
+10. [Issue #010: Database Offline CDC Event Swallowed by Stale In-Memory Presence Fix](./b8cb47d-2026-11-17-10-55-stale-presence-cdc-override-fix.md)
+    - **File**: `b8cb47d-2026-11-17-10-55-stale-presence-cdc-override-fix.md`
     - **Date & Time**: November 17, 2026 at 10:55 IST
     - **Git Commit**: `b8cb47d` (`fix(presence): reconcile Postgres CDC offline updates with in-memory presence (UP-05)`)
     - **Topic**: Reconciled PostgreSQL CDC offline events with in-memory Phoenix presence using temporal timestamp checks, eliminating 15–30 second presence ghosting on tab close and initial chat open.
+
+11. [Issue #011: Expired JWT on Tab Unload Beacon (sendBeaconOffline) Fix](./a30e19e-2026-11-17-11-25-unload-beacon-expired-jwt-fix.md)
+    - **File**: `a30e19e-2026-11-17-11-25-unload-beacon-expired-jwt-fix.md`
+    - **Date & Time**: November 17, 2026 at 11:25 IST
+    - **Git Commit**: `a30e19e` (`fix(auth): prevent expired JWT on unload beacon via cross-tab token sync and sleep detection (UP-06)`)
+    - **Topic**: Prevented unload beacon HTTP 401 errors using cross-tab localStorage token sharing, OS sleep/wake detection in the 25s watchdog, proactive 10-minute expiry buffer, and native onIdTokenChanged synchronization.

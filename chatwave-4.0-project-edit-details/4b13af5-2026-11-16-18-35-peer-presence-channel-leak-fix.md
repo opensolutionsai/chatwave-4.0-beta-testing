@@ -1,6 +1,6 @@
 # Issue & Architecture Log #006: Peer Presence Realtime Channel Leak Fix
 
-**Document Name**: `readme-2026-11-16-18-35-peer-presence-channel-leak-fix.md`  
+**Document Name**: `4b13af5-2026-11-16-18-35-peer-presence-channel-leak-fix.md`  
 **Date**: November 16, 2026  
 **Time**: 18:35 IST (06:35 PM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  

@@ -1,6 +1,6 @@
 # Issue & Architecture Log #007: Duplicate Presence Listeners on Re-subscription Fix
 
-**Document Name**: `readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md`  
+**Document Name**: `d6b1949-2026-11-16-20-07-duplicate-presence-listeners-fix.md`  
 **Date**: November 16, 2026  
 **Time**: 20:07 IST (08:07 PM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  

@@ -1,6 +1,6 @@
 # Issue & Architecture Log #009: Logout RLS 401 Error via Premature Token Nullification Fix
 
-**Document Name**: `readme-2026-11-17-08-15-logout-rls-token-nullification-fix.md`  
+**Document Name**: `0bf5b9f-2026-11-17-08-15-logout-rls-token-nullification-fix.md`  
 **Date**: November 17, 2026  
 **Time**: 08:15 IST (08:15 AM)  
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  
