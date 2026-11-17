@@ -71,3 +71,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 11:25 IST
     - **Git Commit**: `a30e19e` (`fix(auth): prevent expired JWT on unload beacon via cross-tab token sync and sleep detection (UP-06)`)
     - **Topic**: Prevented unload beacon HTTP 401 errors using cross-tab localStorage token sharing, OS sleep/wake detection in the 25s watchdog, proactive 10-minute expiry buffer, and native onIdTokenChanged synchronization.
+
+12. [Issue #012: Callee Supabase call-signal Event Envelope Mismatch Fix](./be7f103-2026-11-17-12-55-callee-supabase-envelope-mismatch-fix.md)
+    - **File**: `be7f103-2026-11-17-12-55-callee-supabase-envelope-mismatch-fix.md`
+    - **Date & Time**: November 17, 2026 at 12:55 IST
+    - **Git Commit**: `be7f103` (`fix(webrtc): fix callee Supabase call-signal event envelope mismatch (SC-01)`)
+    - **Topic**: Normalized Supabase Realtime broadcast message payload unpacking in acceptCall, enabling instantaneous (<50ms) callee call teardown on caller hangup over WebSocket.
