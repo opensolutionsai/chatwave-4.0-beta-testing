@@ -3263,6 +3263,7 @@ let activeCallCalleeId = null;
 let activeCallIsHost = false;
 let activeCallConnected = false;
 const loggedCallKeys = new Set();
+const recentlyBusyCallIds = new Set();
 
 function fmtDuration(seconds) {
   if (!seconds || seconds <= 0) return "0s";
@@ -3497,6 +3498,35 @@ function startIncomingCallsListener(userId) {
           return;
         }
 
+        // If this is the current incoming call or already active call session, skip
+        if (currentIncomingCallId === callId || (activeCallSessionId && activeCallSessionId === callId)) {
+          return;
+        }
+
+        // If already handled as busy, skip
+        if (recentlyBusyCallIds.has(callId)) {
+          return;
+        }
+
+        // Check if user is busy (in active call, connecting/dialing, or already ringing)
+        const isBusy = activeCallConnected || Boolean(activeCallSessionId) || Boolean(currentIncomingCallId);
+        if (isBusy) {
+          recentlyBusyCallIds.add(callId);
+          setTimeout(() => recentlyBusyCallIds.delete(callId), 30000);
+          console.log(`[Calls] User is busy. Auto-declining incoming call ${callId} from ${callData.callerName || "User"}`);
+          declineWebRTCCall(callId, "busy");
+          recordCallInChat({
+            callerId: callData.callerId,
+            calleeId: currentUser.uid,
+            callType: callData.callType || "voice",
+            callStatus: "missed",
+            duration: 0,
+            callId: callId
+          });
+          toast(`Incoming call from ${callData.callerName || "User"} missed (on another call)`, "info");
+          return;
+        }
+
         currentIncomingCallId = callId;
         currentIncomingCallData = callData;
         showIncomingCallUI(callData);
@@ -3523,8 +3553,39 @@ function startIncomingCallsListener(userId) {
           declineWebRTCCall(payload.callId);
           return;
         }
-        if (currentIncomingCallId === payload.callId) return;
-        currentIncomingCallId = payload.callId;
+
+        const callId = payload.callId;
+
+        // If this is the current incoming call or already active call session, skip
+        if (currentIncomingCallId === callId || (activeCallSessionId && activeCallSessionId === callId)) {
+          return;
+        }
+
+        // If already handled as busy, skip
+        if (recentlyBusyCallIds.has(callId)) {
+          return;
+        }
+
+        // Check if user is busy (in active call, connecting/dialing, or already ringing)
+        const isBusy = activeCallConnected || Boolean(activeCallSessionId) || Boolean(currentIncomingCallId);
+        if (isBusy) {
+          recentlyBusyCallIds.add(callId);
+          setTimeout(() => recentlyBusyCallIds.delete(callId), 30000);
+          console.log(`[Calls] User is busy. Auto-declining incoming call ${callId} from ${payload.callerName || "User"}`);
+          declineWebRTCCall(callId, "busy");
+          recordCallInChat({
+            callerId: payload.callerId,
+            calleeId: currentUser.uid,
+            callType: payload.callType || "voice",
+            callStatus: "missed",
+            duration: 0,
+            callId: callId
+          });
+          toast(`Incoming call from ${payload.callerName || "User"} missed (on another call)`, "info");
+          return;
+        }
+
+        currentIncomingCallId = callId;
         currentIncomingCallData = payload;
         showIncomingCallUI(payload);
       })
@@ -3861,7 +3922,7 @@ registerCallbacks({
   onCallEnded: (reason) => {
     const duration = callDurationSeconds;
     let status = "completed";
-    if (reason === "declined") {
+    if (reason === "declined" || reason === "busy") {
       status = "declined";
     } else if (duration > 0 || activeCallConnected) {
       status = "completed";
@@ -3881,7 +3942,9 @@ registerCallbacks({
     }
 
     endActiveCallUI();
-    if (reason === "declined") {
+    if (reason === "busy") {
+      toast("User is busy on another call", "err");
+    } else if (reason === "declined") {
       toast("Contact declined the call", "err");
     } else {
       toast("Call ended", "ok");

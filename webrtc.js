@@ -208,7 +208,8 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
           }
           if (payload.type === 'hangup' || payload.type === 'decline') {
             cleanUpCall();
-            uiCallbacks.onCallEnded(payload.type === 'decline' ? 'declined' : 'ended');
+            const endReason = payload.type === 'decline' ? (payload.reason || 'declined') : 'ended';
+            uiCallbacks.onCallEnded(endReason);
           }
         })
         .subscribe();
@@ -252,7 +253,8 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
       // Handle call rejected/declined
       if (data.status === "declined" || data.status === "ended") {
         cleanUpCall();
-        uiCallbacks.onCallEnded(data.status);
+        const endReason = data.status === "declined" ? (data.reason || 'declined') : data.status;
+        uiCallbacks.onCallEnded(endReason);
       }
     });
 
@@ -337,7 +339,8 @@ export async function acceptCall(callId, currentUserId) {
           if (!payload) return;
           if (payload.type === 'hangup' || payload.type === 'decline') {
             cleanUpCall();
-            uiCallbacks.onCallEnded(payload.type === 'decline' ? 'declined' : 'ended');
+            const endReason = payload.type === 'decline' ? (payload.reason || 'declined') : 'ended';
+            uiCallbacks.onCallEnded(endReason);
           }
         })
         .subscribe((status) => {
@@ -379,7 +382,7 @@ export async function acceptCall(callId, currentUserId) {
 /**
  * Declines an incoming call
  */
-export async function declineCall(callId) {
+export async function declineCall(callId, reason = "declined") {
   try {
     if (supabase) {
       const channel = supabase.channel(`call-session:${callId}`);
@@ -388,13 +391,20 @@ export async function declineCall(callId) {
           channel.send({
             type: 'broadcast',
             event: 'call-signal',
-            payload: { type: 'decline' }
+            payload: { type: 'decline', reason }
           });
+          setTimeout(() => {
+            supabase.removeChannel(channel).catch(() => {});
+          }, 1000);
         }
       });
     }
     const callRef = doc(db, "calls", callId);
-    await updateDoc(callRef, { status: "declined" });
+    const updatePayload = { status: "declined" };
+    if (reason && reason !== "declined") {
+      updatePayload.reason = reason;
+    }
+    await updateDoc(callRef, updatePayload);
   } catch (err) {
     console.error("Error declining call:", err);
   }
