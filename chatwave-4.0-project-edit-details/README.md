@@ -89,3 +89,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 18:04 IST
     - **Git Commit**: `533a6e3` (`fix(webrtc): add busy state guard to prevent incoming calls from destroying active calls (SC-03)`)
     - **Topic**: Prevented incoming third-party calls from hijacking UI and destroying active ongoing calls by introducing busy state detection, auto-decline with "busy" reason over Supabase/Firestore, caller busy feedback, and deduplicated logging.
+
+15. [Issue #015: Prevent Ghost Ringing Call on Early Cancellation During ICE Gathering](./e6103e6-2026-11-17-18-31-ice-gathering-cancel-ghost-call-fix.md)
+    - **File**: `e6103e6-2026-11-17-18-31-ice-gathering-cancel-ghost-call-fix.md`
+    - **Date & Time**: November 17, 2026 at 18:31 IST
+    - **Git Commit**: `e6103e6` (`fix(webrtc): prevent ghost ringing call on early cancellation during ICE gathering (SC-04)`)
+    - **Topic**: Prevented early caller cancellation from spawning ghost ringing calls on callee devices by introducing early-abort ICE promise resolution, top-level ID initialization, and in-flight cancellation checkpoints before Firestore/Supabase dispatch.
