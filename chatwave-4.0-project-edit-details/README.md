@@ -101,3 +101,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 19:10 IST
     - **Git Commit**: `ad7db18` (`fix(firestore): allow 'busy' call status transition in security rules and webrtc engine (SC-05)`)
     - **Topic**: Synchronized Cloud Firestore Security Rules and WebRTC client engine to authorize the 'busy' call status transition for callees, preventing PERMISSION_DENIED errors and ensuring fallback parity for caller busy notifications.
+
+17. [Issue #017: Simultaneous Calls State Overwrite & Stale Ringing Call Pruning Fix](./f5b66c5-2026-11-17-19-38-simultaneous-calls-stale-pruning-fix.md)
+    - **File**: `f5b66c5-2026-11-17-19-38-simultaneous-calls-stale-pruning-fix.md`
+    - **Date & Time**: November 17, 2026 at 19:38 IST
+    - **Git Commit**: `f5b66c5` (`fix(webrtc): prevent callee state overwrite on simultaneous calls with stale call pruning and ring watchdog (SC-06)`)
+    - **Topic**: Prevented callee state corruption and ghost ringing on simultaneous and stale calls by introducing >45s stale call pruning, atomic busy serialization, and synchronized 45-second caller and callee ringing timeout watchdogs.
