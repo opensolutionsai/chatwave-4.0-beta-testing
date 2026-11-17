@@ -39,6 +39,7 @@ let isCallAnswered = false;
 let isCallStarting = false;
 let activeStartingCallId = null;
 let cancelIceGathering = null;
+let dialingTimeout = null;
 let dataChannel = null;
 let activeCallChannel = null;
 
@@ -264,6 +265,10 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
               const answerDescription = new RTCSessionDescription(payload.answer);
               await peerConnection.setRemoteDescription(answerDescription);
               isCallAnswered = true;
+              if (dialingTimeout) {
+                clearTimeout(dialingTimeout);
+                dialingTimeout = null;
+              }
               uiCallbacks.onCallAccepted();
             } catch (e) {
               console.warn("Supabase answer error:", e);
@@ -307,6 +312,10 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
           const answerDescription = new RTCSessionDescription(data.answer);
           await peerConnection.setRemoteDescription(answerDescription);
           isCallAnswered = true;
+          if (dialingTimeout) {
+            clearTimeout(dialingTimeout);
+            dialingTimeout = null;
+          }
           uiCallbacks.onCallAccepted();
         } catch (e) {
           console.warn("Firestore answer error:", e);
@@ -322,6 +331,19 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
         uiCallbacks.onCallEnded(endReason);
       }
     });
+
+    if (dialingTimeout) {
+      clearTimeout(dialingTimeout);
+      dialingTimeout = null;
+    }
+    const thisStartingCallId = currentCallId;
+    dialingTimeout = setTimeout(async () => {
+      if (currentCallId === thisStartingCallId && !isCallAnswered) {
+        console.log(`[WebRTC] Outgoing call ${thisStartingCallId} timed out after 45s without answer.`);
+        await hangUpCall();
+        uiCallbacks.onCallEnded("timeout");
+      }
+    }, 45000);
 
     return currentCallId;
   } catch (err) {
@@ -485,6 +507,10 @@ export async function declineCall(callId, reason = "declined") {
  * Cancels or terminates the active call
  */
 export async function hangUpCall(duration = null) {
+  if (dialingTimeout) {
+    clearTimeout(dialingTimeout);
+    dialingTimeout = null;
+  }
   // If ICE gathering or setup is in progress, trip the cancel trigger immediately
   if (cancelIceGathering) {
     cancelIceGathering();
@@ -609,6 +635,10 @@ export async function toggleScreenShare(enable, onStopCallback) {
  * Clean up local streams, peer connections, and listeners
  */
 export function cleanUpCall() {
+  if (dialingTimeout) {
+    clearTimeout(dialingTimeout);
+    dialingTimeout = null;
+  }
   if (cancelIceGathering) {
     cancelIceGathering();
     cancelIceGathering = null;

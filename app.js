@@ -3247,6 +3247,7 @@ let incomingCallsListener = null;
 let incomingUserCallChannel = null;
 let currentIncomingCallId = null;
 let currentIncomingCallData = null;
+let incomingCallTimeout = null;
 let activeCallType = "video";
 let callDurationSeconds = 0;
 let callTimer = null;
@@ -3264,6 +3265,20 @@ let activeCallIsHost = false;
 let activeCallConnected = false;
 const loggedCallKeys = new Set();
 const recentlyBusyCallIds = new Set();
+
+function getCallAgeMs(callData) {
+  if (!callData || !callData.createdAt) return 0;
+  let createdMs = 0;
+  if (typeof callData.createdAt === "number") {
+    createdMs = callData.createdAt;
+  } else if (typeof callData.createdAt.toMillis === "function") {
+    createdMs = callData.createdAt.toMillis();
+  } else if (callData.createdAt.seconds) {
+    createdMs = callData.createdAt.seconds * 1000;
+  }
+  if (!createdMs) return 0;
+  return Date.now() - createdMs;
+}
 
 function fmtDuration(seconds) {
   if (!seconds || seconds <= 0) return "0s";
@@ -3507,6 +3522,14 @@ function startIncomingCallsListener(userId) {
           return;
         }
 
+        // Stale call pruning (>45 seconds old)
+        const ageMs = getCallAgeMs(callData);
+        if (ageMs > 45000) {
+          console.log(`[Calls] Pruning stale ringing call ${callId} (${Math.round(ageMs / 1000)}s old)`);
+          updateDoc(doc(db, "calls", callId), { status: "ended", reason: "timeout" }).catch(() => {});
+          return;
+        }
+
         // If this is the current incoming call or already active call session, skip
         if (currentIncomingCallId === callId || (activeCallSessionId && activeCallSessionId === callId)) {
           return;
@@ -3565,6 +3588,13 @@ function startIncomingCallsListener(userId) {
 
         const callId = payload.callId;
 
+        // Stale call check (>45 seconds old)
+        const ageMs = getCallAgeMs(payload);
+        if (ageMs > 45000) {
+          console.log(`[Calls] Ignoring stale incoming Supabase call ${callId} (${Math.round(ageMs / 1000)}s old)`);
+          return;
+        }
+
         // If this is the current incoming call or already active call session, skip
         if (currentIncomingCallId === callId || (activeCallSessionId && activeCallSessionId === callId)) {
           return;
@@ -3620,6 +3650,11 @@ function stopIncomingCallsListener() {
 }
 
 function showIncomingCallUI(callData) {
+  if (incomingCallTimeout) {
+    clearTimeout(incomingCallTimeout);
+    incomingCallTimeout = null;
+  }
+
   const overlay = document.getElementById("call-overlay");
   const outgoingCard = document.getElementById("outgoing-call-card");
   const incomingCard = document.getElementById("incoming-call-card");
@@ -3647,6 +3682,25 @@ function showIncomingCallUI(callData) {
 
   startRingtoneSound();
 
+  // 45s Ringing Watchdog (auto-dismiss and record missed call if unanswered)
+  const callIdToWatch = callData.callId || currentIncomingCallId;
+  incomingCallTimeout = setTimeout(() => {
+    if (currentIncomingCallId === callIdToWatch) {
+      console.log(`[Calls] Incoming call ${callIdToWatch} timed out after 45s without answer.`);
+      declineWebRTCCall(callIdToWatch, "timeout");
+      recordCallInChat({
+        callerId: callData.callerId,
+        calleeId: currentUser.uid,
+        callType: callType,
+        callStatus: "missed",
+        duration: 0,
+        callId: callIdToWatch
+      });
+      endActiveCallUI();
+      toast(`Missed call from ${callData.callerName || "User"}`, "info");
+    }
+  }, 45000);
+
   // Background Push / SW notification
   if (document.hidden && swRegistration && swRegistration.active) {
     swRegistration.active.postMessage({
@@ -3661,6 +3715,11 @@ function showIncomingCallUI(callData) {
 // ── ACCEPT INCOMING CALL ──
 window.acceptIncomingCall = async function() {
   if (!currentIncomingCallId) return;
+
+  if (incomingCallTimeout) {
+    clearTimeout(incomingCallTimeout);
+    incomingCallTimeout = null;
+  }
 
   stopRingtoneSound();
   activeCallConnected = true;
@@ -3797,6 +3856,10 @@ function stopCallTimer() {
 
 // ── RESTORE INTERFACE AFTER CALL ──
 function endActiveCallUI() {
+  if (incomingCallTimeout) {
+    clearTimeout(incomingCallTimeout);
+    incomingCallTimeout = null;
+  }
   stopRingtoneSound();
   stopCallTimer();
 
@@ -3955,6 +4018,8 @@ registerCallbacks({
       toast("User is busy on another call", "err");
     } else if (reason === "declined") {
       toast("Contact declined the call", "err");
+    } else if (reason === "timeout") {
+      toast("No answer", "info");
     } else {
       toast("Call ended", "ok");
     }
