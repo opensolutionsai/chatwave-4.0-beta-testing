@@ -1346,15 +1346,24 @@ window.startChat = async (peerId) => {
 };
 
 // ── PEER PRESENCE INSPECTOR ──
-function checkPeerIsLive(peerId) {
+function checkPeerIsLive(peerId, newerThanMs = null) {
   if (!presenceChannel || !peerId) return false;
   try {
     const state = presenceChannel.presenceState();
     for (const key in state) {
       const metas = state[key];
       if (metas && (key.startsWith(peerId) || metas.some(m => m.uid === peerId))) {
-        if (metas.some(m => m.online === true)) {
-          return true;
+        for (const m of metas) {
+          if (m && m.online === true) {
+            if (newerThanMs !== null && Number.isFinite(newerThanMs)) {
+              const metaTime = m.updated_at ? new Date(m.updated_at).getTime() : 0;
+              if (metaTime > newerThanMs) {
+                return true;
+              }
+            } else {
+              return true;
+            }
+          }
         }
       }
     }
@@ -1392,23 +1401,32 @@ function syncPeerPresenceState(peerId) {
   const isLive = checkPeerIsLive(peerId);
   if (isLive) {
     renderPeerPresenceUI(true, null);
-  } else {
-    supabase
-      .from("user_presence")
-      .select("is_online, last_seen")
-      .eq("user_id", peerId)
-      .maybeSingle()
-      .then(({ data }) => {
-        if (!checkPeerIsLive(peerId)) {
-          renderPeerPresenceUI(data?.is_online === true, data?.last_seen);
-        }
-      })
-      .catch(() => {
-        if (!checkPeerIsLive(peerId)) {
-          renderPeerPresenceUI(false, null);
-        }
-      });
   }
+
+  supabase
+    .from("user_presence")
+    .select("is_online, last_seen, updated_at")
+    .eq("user_id", peerId)
+    .maybeSingle()
+    .then(({ data }) => {
+      if (data) {
+        let live = data.is_online === true;
+        if (!live) {
+          const dbTime = data.updated_at || data.last_seen
+            ? new Date(data.updated_at || data.last_seen).getTime()
+            : Date.now();
+          live = checkPeerIsLive(peerId, dbTime);
+        }
+        renderPeerPresenceUI(live, data.last_seen);
+      } else if (!isLive) {
+        renderPeerPresenceUI(false, null);
+      }
+    })
+    .catch(() => {
+      if (!checkPeerIsLive(peerId)) {
+        renderPeerPresenceUI(false, null);
+      }
+    });
 }
 
 function listenPeerSupabasePresence(peerId) {
@@ -1430,8 +1448,20 @@ function listenPeerSupabasePresence(peerId) {
       filter: `user_id=eq.${peerId}`
     }, (payload) => {
       if (payload.new) {
-        const live = checkPeerIsLive(peerId) || payload.new.is_online === true;
+        let live = payload.new.is_online === true;
+        if (!live) {
+          // Database explicitly reported offline (e.g. tab closed or logged out).
+          // Check if there is an active in-memory presence meta strictly newer
+          // than the database update (e.g. from another tab/device that came online after).
+          // Otherwise, any remaining in-memory presence is stale Phoenix state waiting for socket timeout.
+          const dbTime = payload.new.updated_at || payload.new.last_seen
+            ? new Date(payload.new.updated_at || payload.new.last_seen).getTime()
+            : Date.now();
+          live = checkPeerIsLive(peerId, dbTime);
+        }
         renderPeerPresenceUI(live, payload.new.last_seen);
+      } else {
+        renderPeerPresenceUI(false, null);
       }
     })
     .subscribe();

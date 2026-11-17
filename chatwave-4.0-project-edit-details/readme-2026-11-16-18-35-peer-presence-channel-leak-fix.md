@@ -6,6 +6,7 @@
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  
 **Scope**: User Presence System, Supabase Realtime Channel Lifecycle Management, Memory Leak Prevention  
 **Git Commit Name**: `"fix(presence): prevent Realtime channel leak in listenPeerSupabasePresence using supabase.removeChannel"`  
+**Git Commit Hash**: `4b13af5`  
 **Branch**: `v4-hybrid-dev`  
 
 ---

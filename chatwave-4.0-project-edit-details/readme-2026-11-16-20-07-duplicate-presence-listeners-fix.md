@@ -6,6 +6,7 @@
 **Author / Engineers**: ChatWave Engineering Team & Antigravity AI  
 **Scope**: User Presence System, Supabase Realtime Channel Lifecycle Management, Event Listener Deduplication  
 **Git Commit Name**: `"fix(presence): prevent duplicate presence listeners on reconnection via supabase.removeChannel"`  
+**Git Commit Hash**: `d6b1949`  
 **Branch**: `v4-hybrid-dev`  
 
 ---

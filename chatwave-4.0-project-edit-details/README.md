@@ -39,11 +39,23 @@ This directory contains in-depth documentation of major architectural decisions,
 6. [Issue #006: Peer Presence Realtime Channel Leak Fix](./readme-2026-11-16-18-35-peer-presence-channel-leak-fix.md)
    - **File**: `readme-2026-11-16-18-35-peer-presence-channel-leak-fix.md`
    - **Date & Time**: November 16, 2026 at 18:35 IST
-   - **Git Commit**: `fix(presence): prevent Realtime channel leak in listenPeerSupabasePresence using supabase.removeChannel`
+   - **Git Commit**: `4b13af5` (`fix(presence): prevent Realtime channel leak in listenPeerSupabasePresence using supabase.removeChannel`)
    - **Topic**: Replaced incomplete `.unsubscribe()` with `supabase.removeChannel()` in `listenPeerSupabasePresence` cleanup, eliminating permanent channel accumulation and memory bloat during conversation switching.
 
 7. [Issue #007: Duplicate Presence Listeners on Re-subscription Fix](./readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md)
    - **File**: `readme-2026-11-16-20-07-duplicate-presence-listeners-fix.md`
    - **Date & Time**: November 16, 2026 at 20:07 IST
-   - **Git Commit**: `fix(presence): prevent duplicate presence listeners on reconnection via supabase.removeChannel`
+   - **Git Commit**: `d6b1949` (`fix(presence): prevent duplicate presence listeners on reconnection via supabase.removeChannel`)
    - **Topic**: Upgraded `startSupabasePresence` and `stopSupabasePresence` to asynchronously remove stale `"online-users"` channel instances via `supabase.removeChannel()`, preventing event listener stacking and duplicate query storms.
+
+8. [Issue #008: Multi-Tab Presence Race Condition Fix](./readme-2026-11-16-20-45-multi-tab-presence-race-fix.md)
+   - **File**: `readme-2026-11-16-20-45-multi-tab-presence-race-fix.md`
+   - **Date & Time**: November 16, 2026 at 20:45 IST
+   - **Git Commit**: `2e823e1` (`fix(presence): prevent multi-tab race condition overwriting presence to offline`)
+   - **Topic**: Introduced multi-session awareness via Supabase Realtime in-memory presenceState and intra-browser localStorage tracking, ensuring background or closing tabs never overwrite an active session's online state in PostgreSQL.
+
+9. [Issue #009: Logout RLS 401 Error via Premature Token Nullification Fix](./readme-2026-11-17-08-15-logout-rls-token-nullification-fix.md)
+   - **File**: `readme-2026-11-17-08-15-logout-rls-token-nullification-fix.md`
+   - **Date & Time**: November 17, 2026 at 08:15 IST
+   - **Git Commit**: `0bf5b9f` (`fix(presence): prevent logout RLS 401 error by awaiting presence update before token wipe`)
+   - **Topic**: Re-ordered logout teardown to await `reportPresenceDb(false)` before clearing authentication credentials, eliminating HTTP 401 RLS errors and redundant sign-out updates.
