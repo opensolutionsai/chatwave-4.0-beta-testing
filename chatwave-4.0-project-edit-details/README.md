@@ -107,3 +107,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 17, 2026 at 19:38 IST
     - **Git Commit**: `f5b66c5` (`fix(webrtc): prevent callee state overwrite on simultaneous calls with stale call pruning and ring watchdog (SC-06)`)
     - **Topic**: Prevented callee state corruption and ghost ringing on simultaneous and stale calls by introducing >45s stale call pruning, atomic busy serialization, and synchronized 45-second caller and callee ringing timeout watchdogs.
+
+18. [Issue #018: AudioContext 6-Limit Hardware Exhaustion Fix](./c790f05-2026-11-20-21-49-audiocontext-limit-exhaustion-fix.md)
+    - **File**: `c790f05-2026-11-20-21-49-audiocontext-limit-exhaustion-fix.md`
+    - **Date & Time**: November 20, 2026 at 21:49 IST
+    - **Git Commit**: `c790f05` (`fix(audio): prevent AudioContext 6-limit hardware exhaustion via shared singleton context (SC-07)`)
+    - **Topic**: Replaced unmanaged per-message and per-ringtone AudioContext allocations with a shared singleton context manager, automatic user gesture unlock, Web Audio node graph cleanup on completion, and immediate in-flight tone cutoff.
