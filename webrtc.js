@@ -43,6 +43,60 @@ let dialingTimeout = null;
 let dataChannel = null;
 let activeCallChannel = null;
 
+// ── TRANSIENT REALTIME CHANNEL TRACKER (SC-08) ───────────────────────
+const pendingTransientChannels = new Set();
+
+/**
+ * Safely creates a transient Supabase channel, subscribes, broadcasts a message,
+ * and guarantees the channel is removed from Supabase Realtime in all scenarios
+ * (SUBSCRIBED, TIMED_OUT, CHANNEL_ERROR, CLOSED, or safety timeout).
+ */
+function safeBroadcastAndRemove(channelName, event, payload, timeoutMs = 2500) {
+  if (!supabase) return;
+  try {
+    const channel = supabase.channel(channelName);
+    pendingTransientChannels.add(channel);
+
+    let cleanedUp = false;
+    const cleanup = () => {
+      if (cleanedUp) return;
+      cleanedUp = true;
+      clearTimeout(safetyTimer);
+      pendingTransientChannels.delete(channel);
+      try {
+        channel.unsubscribe();
+      } catch (_) {}
+      if (supabase) {
+        supabase.removeChannel(channel).catch(() => {});
+      }
+    };
+
+    // Hard fallback safety timer ensures channel is NEVER leaked
+    const safetyTimer = setTimeout(cleanup, timeoutMs);
+
+    channel.subscribe((status) => {
+      if (status === 'SUBSCRIBED') {
+        try {
+          channel.send({
+            type: 'broadcast',
+            event: event,
+            payload: payload
+          });
+        } catch (e) {
+          console.warn(`[WebRTC] Failed to send broadcast on ${channelName}:`, e);
+        }
+        // Allow a brief 500ms window for the WebSocket frame to flush before removing
+        setTimeout(cleanup, 500);
+      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+        console.warn(`[WebRTC] Transient channel ${channelName} subscription ended with status: ${status}`);
+        cleanup();
+      }
+    });
+  } catch (err) {
+    console.error(`[WebRTC] safeBroadcastAndRemove error on ${channelName}:`, err);
+  }
+}
+
 // Firebase listeners for cleanup
 let callDocListener = null;
 
@@ -253,6 +307,12 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
 
     // 2. Broadcast call-invite over Supabase Realtime channel for zero-latency alert
     if (supabase) {
+      if (activeCallChannel) {
+        try { activeCallChannel.unsubscribe(); } catch (_) {}
+        supabase.removeChannel(activeCallChannel).catch(() => {});
+        activeCallChannel = null;
+      }
+
       activeCallChannel = supabase.channel(`call-session:${currentCallId}`, {
         config: { broadcast: { self: false } }
       });
@@ -282,23 +342,15 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
         })
         .subscribe();
 
-      // Broadcast to callee's personal notification channel
-      const calleeSignalChannel = supabase.channel(`user-call:${calleeUser.id || calleeUser.uid}`);
-      calleeSignalChannel.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          calleeSignalChannel.send({
-            type: 'broadcast',
-            event: 'incoming-call',
-            payload: {
-              ...callPayload,
-              createdAt: Date.now()
-            }
-          });
-          setTimeout(() => {
-            supabase.removeChannel(calleeSignalChannel).catch(() => {});
-          }, 1000);
+      // Broadcast to callee's personal notification channel safely (SC-08)
+      safeBroadcastAndRemove(
+        `user-call:${calleeUser.id || calleeUser.uid}`,
+        'incoming-call',
+        {
+          ...callPayload,
+          createdAt: Date.now()
         }
-      });
+      );
     }
 
     // 3. Listen to changes in the Firestore call document (waiting for answers or hang up)
@@ -419,6 +471,11 @@ export async function acceptCall(callId, currentUserId) {
 
     // 2. Broadcast answer over Supabase Realtime channel
     if (supabase) {
+      if (activeCallChannel && activeCallChannel.topic !== `realtime:call-session:${callId}`) {
+        try { activeCallChannel.unsubscribe(); } catch (_) {}
+        supabase.removeChannel(activeCallChannel).catch(() => {});
+        activeCallChannel = null;
+      }
       if (!activeCallChannel) {
         activeCallChannel = supabase.channel(`call-session:${callId}`, {
           config: { broadcast: { self: false } }
@@ -476,19 +533,23 @@ export async function acceptCall(callId, currentUserId) {
 export async function declineCall(callId, reason = "declined") {
   try {
     if (supabase) {
-      const channel = supabase.channel(`call-session:${callId}`);
-      channel.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          channel.send({
+      if (activeCallChannel && activeCallChannel.topic === `realtime:call-session:${callId}`) {
+        try {
+          activeCallChannel.send({
             type: 'broadcast',
             event: 'call-signal',
             payload: { type: 'decline', reason }
           });
-          setTimeout(() => {
-            supabase.removeChannel(channel).catch(() => {});
-          }, 1000);
+        } catch (e) {
+          console.warn("[WebRTC] Failed to send decline on activeCallChannel:", e);
         }
-      });
+      } else {
+        safeBroadcastAndRemove(
+          `call-session:${callId}`,
+          'call-signal',
+          { type: 'decline', reason }
+        );
+      }
     }
     const callRef = doc(db, "calls", callId);
     const updatePayload = {
@@ -537,21 +598,13 @@ export async function hangUpCall(duration = null) {
       });
     }
 
-    // If caller cancels while call is still ringing, notify callee directly
+    // If caller cancels while call is still ringing, notify callee directly (SC-08)
     if (supabase && !wasAnswered && calleeIdToNotify) {
-      const calleeSignalChannel = supabase.channel(`user-call:${calleeIdToNotify}`);
-      calleeSignalChannel.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          calleeSignalChannel.send({
-            type: 'broadcast',
-            event: 'call-cancelled',
-            payload: { callId: callIdToCancel }
-          });
-          setTimeout(() => {
-            supabase.removeChannel(calleeSignalChannel).catch(() => {});
-          }, 1000);
-        }
-      });
+      safeBroadcastAndRemove(
+        `user-call:${calleeIdToNotify}`,
+        'call-cancelled',
+        { callId: callIdToCancel }
+      );
     }
 
     const callRef = doc(db, "calls", callIdToCancel);
@@ -662,11 +715,23 @@ export function cleanUpCall() {
     callDocListener = null;
   }
 
+  // Clean up any pending transient Realtime channels (SC-08)
+  if (pendingTransientChannels.size > 0) {
+    pendingTransientChannels.forEach((ch) => {
+      try { ch.unsubscribe(); } catch (_) {}
+      if (supabase) {
+        supabase.removeChannel(ch).catch(() => {});
+      }
+    });
+    pendingTransientChannels.clear();
+  }
+
   if (activeCallChannel) {
+    try {
+      activeCallChannel.unsubscribe();
+    } catch (_) {}
     if (supabase) {
       supabase.removeChannel(activeCallChannel).catch(() => {});
-    } else {
-      activeCallChannel.unsubscribe();
     }
     activeCallChannel = null;
   }

@@ -3644,6 +3644,7 @@ function startIncomingCallsListener(userId) {
   // 2. Supabase Realtime Channel (Zero-Latency WebSockets signaling)
   if (supabase) {
     if (incomingUserCallChannel) {
+      try { incomingUserCallChannel.unsubscribe(); } catch (_) {}
       supabase.removeChannel(incomingUserCallChannel).catch(() => {});
       incomingUserCallChannel = null;
     }
@@ -3714,6 +3715,7 @@ function stopIncomingCallsListener() {
     incomingCallsListener = null;
   }
   if (incomingUserCallChannel && supabase) {
+    try { incomingUserCallChannel.unsubscribe(); } catch (_) {}
     supabase.removeChannel(incomingUserCallChannel).catch(() => {});
     incomingUserCallChannel = null;
   }
