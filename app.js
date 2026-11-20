@@ -1001,20 +1001,67 @@ async function setupNotifications() {
   }
 }
 
+// ── SINGLETON AUDIO CONTEXT MANAGER (SC-07) ──────────────────────────
+// Browsers restrict tabs to at most 6 active AudioContext hardware instances.
+// We maintain a single shared AudioContext across the entire app lifecycle.
+let sharedAudioCtx = null;
+let activeToneNodes = [];
+
+function getSharedAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedAudioCtx || sharedAudioCtx.state === "closed") {
+      sharedAudioCtx = new AudioCtx();
+    }
+    if (sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    return sharedAudioCtx;
+  } catch (err) {
+    console.warn("[Audio] Failed to initialize shared AudioContext:", err);
+    return null;
+  }
+}
+
+// Automatically unlock AudioContext on first user interaction to satisfy browser autoplay policy
+(function initAudioContextUnlock() {
+  const unlockEvents = ["click", "touchstart", "keydown"];
+  const unlock = () => {
+    if (sharedAudioCtx && sharedAudioCtx.state === "suspended") {
+      sharedAudioCtx.resume().catch(() => {});
+    }
+    unlockEvents.forEach(evt => document.removeEventListener(evt, unlock, { capture: true }));
+  };
+  unlockEvents.forEach(evt => document.addEventListener(evt, unlock, { capture: true, passive: true }));
+})();
+
 window.playNotifSound = function() {
   if (localStorage.getItem("chatwave_sound_enabled") === "false") return;
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
+
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.frequency.setValueAtTime(880, ctx.currentTime);
-    osc.frequency.setValueAtTime(660, ctx.currentTime + 0.1);
-    gain.gain.setValueAtTime(0.3, ctx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.4);
-    osc.start(ctx.currentTime);
-    osc.stop(ctx.currentTime + 0.4);
+
+    const now = ctx.currentTime;
+    osc.frequency.setValueAtTime(880, now);
+    osc.frequency.setValueAtTime(660, now + 0.1);
+    gain.gain.setValueAtTime(0.3, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+
+    osc.onended = () => {
+      try {
+        osc.disconnect();
+        gain.disconnect();
+      } catch (_) {}
+    };
+
+    osc.start(now);
+    osc.stop(now + 0.4);
   } catch (e) { /* audio not supported */ }
 };
 
@@ -3361,35 +3408,47 @@ async function recordCallInChat({ callerId, calleeId, callType, callStatus, dura
 
 // Synthetic Web Audio ringtone fallback (for offline or browser autoplay blocks)
 let synthRingInterval = null;
-let synthAudioCtx = null;
 
 function playSyntheticTone(frequency1 = 440, frequency2 = 480, duration = 1.2) {
   try {
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return;
-    if (!synthAudioCtx) synthAudioCtx = new AudioCtx();
-    if (synthAudioCtx.state === "suspended") synthAudioCtx.resume();
+    const ctx = getSharedAudioContext();
+    if (!ctx) return;
 
-    const osc1 = synthAudioCtx.createOscillator();
-    const osc2 = synthAudioCtx.createOscillator();
-    const gain = synthAudioCtx.createGain();
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const gain = ctx.createGain();
 
     osc1.type = "sine";
     osc2.type = "sine";
-    osc1.frequency.value = frequency1;
-    osc2.frequency.value = frequency2;
+    const now = ctx.currentTime;
+    osc1.frequency.setValueAtTime(frequency1, now);
+    osc2.frequency.setValueAtTime(frequency2, now);
 
-    gain.gain.setValueAtTime(0.12, synthAudioCtx.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, synthAudioCtx.currentTime + duration);
+    gain.gain.setValueAtTime(0.12, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
     osc1.connect(gain);
     osc2.connect(gain);
-    gain.connect(synthAudioCtx.destination);
+    gain.connect(ctx.destination);
 
-    osc1.start();
-    osc2.start();
-    osc1.stop(synthAudioCtx.currentTime + duration);
-    osc2.stop(synthAudioCtx.currentTime + duration);
+    const toneRecord = { osc1, osc2, gain };
+    activeToneNodes.push(toneRecord);
+
+    const cleanup = () => {
+      try {
+        osc1.disconnect();
+        osc2.disconnect();
+        gain.disconnect();
+      } catch (_) {}
+      activeToneNodes = activeToneNodes.filter(n => n !== toneRecord);
+    };
+
+    osc1.onended = cleanup;
+
+    osc1.start(now);
+    osc2.start(now);
+    osc1.stop(now + duration);
+    osc2.stop(now + duration);
   } catch (e) {
     console.warn("Synthetic ringtone tone error:", e);
   }
@@ -3421,6 +3480,17 @@ function stopRingtoneSound() {
   if (synthRingInterval) {
     clearInterval(synthRingInterval);
     synthRingInterval = null;
+  }
+  // Stop and disconnect any lingering active synthetic tone nodes immediately (SC-07)
+  if (activeToneNodes && activeToneNodes.length > 0) {
+    activeToneNodes.forEach(({ osc1, osc2, gain }) => {
+      try { osc1.stop(); } catch (_) {}
+      try { osc2.stop(); } catch (_) {}
+      try { osc1.disconnect(); } catch (_) {}
+      try { osc2.disconnect(); } catch (_) {}
+      try { gain.disconnect(); } catch (_) {}
+    });
+    activeToneNodes = [];
   }
 }
 
