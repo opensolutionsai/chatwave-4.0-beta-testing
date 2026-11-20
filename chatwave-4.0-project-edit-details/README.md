@@ -113,3 +113,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 20, 2026 at 21:49 IST
     - **Git Commit**: `c790f05` (`fix(audio): prevent AudioContext 6-limit hardware exhaustion via shared singleton context (SC-07)`)
     - **Topic**: Replaced unmanaged per-message and per-ringtone AudioContext allocations with a shared singleton context manager, automatic user gesture unlock, Web Audio node graph cleanup on completion, and immediate in-flight tone cutoff.
+
+19. [Issue #019: Supabase Realtime WebSocket Channel Leaks Fix](./dcc2b02-2026-11-20-21-59-supabase-channel-leaks-fix.md)
+    - **File**: `dcc2b02-2026-11-20-21-59-supabase-channel-leaks-fix.md`
+    - **Date & Time**: November 20, 2026 at 21:59 IST
+    - **Git Commit**: `dcc2b02` (`fix(webrtc): prevent Supabase Realtime channel leaks via safe transient broadcast cleanup (SC-08)`)
+    - **Topic**: Prevented WebSocket channel leaks across WebRTC signaling and incoming call listeners through safe transient broadcast tracking, multi-state error/timeout teardown, and defensive synchronous unsubscriptions.
