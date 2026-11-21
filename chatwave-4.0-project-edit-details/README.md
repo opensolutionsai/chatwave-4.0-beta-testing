@@ -123,5 +123,5 @@ This directory contains in-depth documentation of major architectural decisions,
 20. [Issue #020: Unhandled Callee Media Permission Rejection Fix](./a16d593-2026-11-21-11-58-callee-media-permission-rejection-fix.md)
     - **File**: `a16d593-2026-11-21-11-58-callee-media-permission-rejection-fix.md`
     - **Date & Time**: November 21, 2026 at 11:58 IST
-    - **Git Commit**: `a16d593` (`fix(webrtc): notify caller immediately when callee media permission is rejected (SC-09)`)
-    - **Topic**: Prevented caller hanging on callee media permission denial via instant dual-signaling rejection with 'media-failed' reason, dual mid-prompt cancellation guards, callee-only audio fallback with UI synchronization, and deduplicated chat logging.
+    - **Git Commits**: `a16d593` (`fix(webrtc): notify caller immediately when callee media permission is rejected (SC-09)`), `660dbaa` (`fix(webrtc): patch decline broadcast flush, query removal guard, and camera fallback UI (SC-09)`), and `f1534bf` ([`f1534bf-2026-11-21-15-44-sc09-call-id-clearing-and-self-transition-tracking.md`](./f1534bf-2026-11-21-15-44-sc09-call-id-clearing-and-self-transition-tracking.md))
+    - **Topic**: Prevented caller hanging on callee media permission denial via instant dual-signaling rejection with 'media-failed' reason, dual mid-prompt cancellation guards, callee-only audio fallback with UI synchronization, deferred incoming call ID clearing, explicit self-transition tracking to protect against false query removal cancels, and deduplicated chat logging.
