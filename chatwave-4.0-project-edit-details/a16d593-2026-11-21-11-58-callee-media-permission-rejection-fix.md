@@ -198,7 +198,15 @@ export async function acceptCall(callId, currentUserId) {
 }
 ```
 
-### 3.2 `app.js` — UI Synchronization & Cancellation Handlers
+### 3.3 Post-Review Hardening Patches (`660dbaa`)
+1. **Firestore Query Removal Guard**:
+   In `app.js:startIncomingCallsListener`, updated `change.type === "removed"` to inspect `change.doc.data().status`. When a call transitions from `"ringing"` to `"accepted"`, `"declined"`, or `"busy"`, the snapshot removal does not falsely trigger `"Call cancelled by caller"` or tear down an active connected call session.
+2. **Decline Broadcast Flush Protection**:
+   In `webrtc.js:safeBroadcastAndRemove`, returned a Promise that awaits the dispatch of `channel.send`, and tagged `channel.__isFlushing = true`. In `cleanUpCall()`, channels currently flushing their broadcast frame are preserved rather than being aborted before the WebSocket sends the packet.
+3. **Local Video Element State Restoration**:
+   In `app.js:configureCallRoomUI` and `app.js:endActiveCallUI`, ensured `localVid.classList.remove("hidden")` is invoked, preventing `#local-video` from remaining permanently hidden on subsequent video calls after an audio-only fallback.
+4. **Camera Button UI Toggle Guard**:
+   In `app.js:window.toggleCallVideo`, checked `stream.getVideoTracks().length === 0`. If no webcam hardware exists, clicking the camera button does not toggle the visual button to green/ON and displays an informative toast: `"No camera available on this device"`.
 ```javascript
 window.acceptIncomingCall = async function() {
   if (!currentIncomingCallId) return;
