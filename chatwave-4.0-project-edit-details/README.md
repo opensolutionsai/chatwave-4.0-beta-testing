@@ -119,3 +119,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 20, 2026 at 21:59 IST
     - **Git Commit**: `dcc2b02` (`fix(webrtc): prevent Supabase Realtime channel leaks via safe transient broadcast cleanup (SC-08)`)
     - **Topic**: Prevented WebSocket channel leaks across WebRTC signaling and incoming call listeners through safe transient broadcast tracking, multi-state error/timeout teardown, and defensive synchronous unsubscriptions.
+
+20. [Issue #020: Unhandled Callee Media Permission Rejection Fix](./a16d593-2026-11-21-11-58-callee-media-permission-rejection-fix.md)
+    - **File**: `a16d593-2026-11-21-11-58-callee-media-permission-rejection-fix.md`
+    - **Date & Time**: November 21, 2026 at 11:58 IST
+    - **Git Commit**: `a16d593` (`fix(webrtc): notify caller immediately when callee media permission is rejected (SC-09)`)
+    - **Topic**: Prevented caller hanging on callee media permission denial via instant dual-signaling rejection with 'media-failed' reason, dual mid-prompt cancellation guards, callee-only audio fallback with UI synchronization, and deduplicated chat logging.
