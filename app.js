@@ -13,7 +13,8 @@ import {
   toggleScreenShare as toggleWebRTCScreenShare,
   getLocalStream,
   cleanUpCall,
-  registerCallbacks
+  registerCallbacks,
+  hasSelfTransitioned
 } from "./webrtc.js";
 
 const FB = initializeApp({
@@ -3637,11 +3638,7 @@ function startIncomingCallsListener(userId) {
         currentIncomingCallData = callData;
         showIncomingCallUI(callData);
       } else if (change.type === "removed") {
-        const removedData = change.doc.data();
-        const wasAnsweredOrDeclined = removedData && (removedData.status === "accepted" || removedData.status === "declined" || removedData.status === "busy");
-        const isCurrentActive = activeCallConnected || (activeCallSessionId && activeCallSessionId === change.doc.id);
-
-        if (currentIncomingCallId === change.doc.id && !wasAnsweredOrDeclined && !isCurrentActive) {
+        if (currentIncomingCallId === change.doc.id && !activeCallConnected && !hasSelfTransitioned(change.doc.id)) {
           cleanUpCall();
           endActiveCallUI();
           toast("Call cancelled by caller", "info");
@@ -3709,7 +3706,7 @@ function startIncomingCallsListener(userId) {
         showIncomingCallUI(payload);
       })
       .on('broadcast', { event: 'call-cancelled' }, ({ payload }) => {
-        if (payload && currentIncomingCallId === payload.callId) {
+        if (payload && currentIncomingCallId === payload.callId && !activeCallConnected) {
           cleanUpCall();
           endActiveCallUI();
           toast("Call cancelled by caller", "info");
@@ -3817,14 +3814,13 @@ window.acceptIncomingCall = async function() {
   const callerName = currentIncomingCallData?.callerName || "User";
   if (partnerNameEl) partnerNameEl.textContent = callerName;
 
-  currentIncomingCallId = null;
-  currentIncomingCallData = null;
-
   try {
     const result = await acceptWebRTCCall(callIdBeingAccepted, currentUser.uid);
 
     // Set activeCallConnected only AFTER successful connection
     activeCallConnected = true;
+    currentIncomingCallId = null;
+    currentIncomingCallData = null;
 
     const localVid = document.getElementById("local-video");
     const remoteVid = document.getElementById("remote-video");

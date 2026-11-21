@@ -43,6 +43,21 @@ let dialingTimeout = null;
 let dataChannel = null;
 let activeCallChannel = null;
 
+// ── SELF-TRANSITIONED CALL TRACKER (SC-09 REGRESSION FIX) ────────────
+const selfTransitionedCallIds = new Set();
+
+function markSelfTransitioned(callId) {
+  if (!callId) return;
+  selfTransitionedCallIds.add(callId);
+  setTimeout(() => {
+    selfTransitionedCallIds.delete(callId);
+  }, 15000);
+}
+
+export function hasSelfTransitioned(callId) {
+  return selfTransitionedCallIds.has(callId);
+}
+
 // ── TRANSIENT REALTIME CHANNEL TRACKER (SC-08) ───────────────────────
 const pendingTransientChannels = new Set();
 
@@ -502,6 +517,7 @@ export async function acceptCall(callId, currentUserId) {
     };
 
     // 1. Write answer and status back to Firestore call document
+    markSelfTransitioned(callId);
     await updateDoc(callRef, {
       answer: answer,
       status: "accepted"
@@ -629,6 +645,7 @@ export async function declineCall(callId, reason = "declined") {
     if (reason && reason !== "declined") {
       updatePayload.reason = reason;
     }
+    markSelfTransitioned(callId);
     await updateDoc(callRef, updatePayload);
   } catch (err) {
     console.error("Error declining call:", err);
