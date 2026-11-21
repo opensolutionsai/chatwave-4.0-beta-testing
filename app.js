@@ -3637,7 +3637,11 @@ function startIncomingCallsListener(userId) {
         currentIncomingCallData = callData;
         showIncomingCallUI(callData);
       } else if (change.type === "removed") {
-        if (currentIncomingCallId === change.doc.id) {
+        const removedData = change.doc.data();
+        const wasAnsweredOrDeclined = removedData && (removedData.status === "accepted" || removedData.status === "declined" || removedData.status === "busy");
+        const isCurrentActive = activeCallConnected || (activeCallSessionId && activeCallSessionId === change.doc.id);
+
+        if (currentIncomingCallId === change.doc.id && !wasAnsweredOrDeclined && !isCurrentActive) {
           cleanUpCall();
           endActiveCallUI();
           toast("Call cancelled by caller", "info");
@@ -3813,6 +3817,9 @@ window.acceptIncomingCall = async function() {
   const callerName = currentIncomingCallData?.callerName || "User";
   if (partnerNameEl) partnerNameEl.textContent = callerName;
 
+  currentIncomingCallId = null;
+  currentIncomingCallData = null;
+
   try {
     const result = await acceptWebRTCCall(callIdBeingAccepted, currentUser.uid);
 
@@ -3930,6 +3937,8 @@ function configureCallRoomUI(callType, partnerName, partnerPhotoURL) {
   } else {
     if (voiceContainer) voiceContainer.classList.add("hidden");
     if (localContainer) localContainer.classList.remove("hidden");
+    const localVid = document.getElementById("local-video");
+    if (localVid) localVid.classList.remove("hidden");
     if (remoteVid) remoteVid.classList.remove("hidden");
     if (btnToggleVideo) btnToggleVideo.style.display = "";
   }
@@ -3983,8 +3992,14 @@ function endActiveCallUI() {
     callRoom.classList.remove("minimized");
   }
 
-  if (localVid) localVid.srcObject = null;
-  if (remoteVid) remoteVid.srcObject = null;
+  if (localVid) {
+    localVid.srcObject = null;
+    localVid.classList.remove("hidden");
+  }
+  if (remoteVid) {
+    remoteVid.srcObject = null;
+    remoteVid.classList.remove("hidden");
+  }
 
   isAudioMuted = false;
   isVideoDisabled = false;
@@ -4039,6 +4054,13 @@ window.toggleCallAudio = function() {
 };
 
 window.toggleCallVideo = function() {
+  const stream = getLocalStream();
+  const videoTracks = stream ? stream.getVideoTracks() : [];
+  if (!stream || videoTracks.length === 0) {
+    toast("No camera available on this device", "info");
+    return;
+  }
+
   isVideoDisabled = !isVideoDisabled;
   toggleWebRTCVideo(isVideoDisabled);
 

@@ -52,49 +52,59 @@ const pendingTransientChannels = new Set();
  * (SUBSCRIBED, TIMED_OUT, CHANNEL_ERROR, CLOSED, or safety timeout).
  */
 function safeBroadcastAndRemove(channelName, event, payload, timeoutMs = 2500) {
-  if (!supabase) return;
-  try {
-    const channel = supabase.channel(channelName);
-    pendingTransientChannels.add(channel);
+  if (!supabase) return Promise.resolve();
+  return new Promise((resolve) => {
+    try {
+      const channel = supabase.channel(channelName);
+      pendingTransientChannels.add(channel);
 
-    let cleanedUp = false;
-    const cleanup = () => {
-      if (cleanedUp) return;
-      cleanedUp = true;
-      clearTimeout(safetyTimer);
-      pendingTransientChannels.delete(channel);
-      try {
-        channel.unsubscribe();
-      } catch (_) {}
-      if (supabase) {
-        supabase.removeChannel(channel).catch(() => {});
-      }
-    };
-
-    // Hard fallback safety timer ensures channel is NEVER leaked
-    const safetyTimer = setTimeout(cleanup, timeoutMs);
-
-    channel.subscribe((status) => {
-      if (status === 'SUBSCRIBED') {
+      let cleanedUp = false;
+      const cleanup = () => {
+        if (cleanedUp) return;
+        cleanedUp = true;
+        clearTimeout(safetyTimer);
+        pendingTransientChannels.delete(channel);
         try {
-          channel.send({
-            type: 'broadcast',
-            event: event,
-            payload: payload
-          });
-        } catch (e) {
-          console.warn(`[WebRTC] Failed to send broadcast on ${channelName}:`, e);
+          channel.unsubscribe();
+        } catch (_) {}
+        if (supabase) {
+          supabase.removeChannel(channel).catch(() => {});
         }
-        // Allow a brief 500ms window for the WebSocket frame to flush before removing
-        setTimeout(cleanup, 500);
-      } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
-        console.warn(`[WebRTC] Transient channel ${channelName} subscription ended with status: ${status}`);
+        resolve();
+      };
+
+      // Hard fallback safety timer ensures channel is NEVER leaked
+      const safetyTimer = setTimeout(() => {
         cleanup();
-      }
-    });
-  } catch (err) {
-    console.error(`[WebRTC] safeBroadcastAndRemove error on ${channelName}:`, err);
-  }
+      }, timeoutMs);
+
+      channel.subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          channel.__isFlushing = true;
+          try {
+            channel.send({
+              type: 'broadcast',
+              event: event,
+              payload: payload
+            });
+          } catch (e) {
+            console.warn(`[WebRTC] Failed to send broadcast on ${channelName}:`, e);
+          }
+          // Resolve after a 100ms window so WebSocket transport buffer sends, then cleanup after 500ms
+          setTimeout(() => {
+            resolve();
+          }, 100);
+          setTimeout(cleanup, 500);
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          console.warn(`[WebRTC] Transient channel ${channelName} subscription ended with status: ${status}`);
+          cleanup();
+        }
+      });
+    } catch (err) {
+      console.error(`[WebRTC] safeBroadcastAndRemove error on ${channelName}:`, err);
+      resolve();
+    }
+  });
 }
 
 // Firebase listeners for cleanup
@@ -605,7 +615,7 @@ export async function declineCall(callId, reason = "declined") {
           console.warn("[WebRTC] Failed to send decline on activeCallChannel:", e);
         }
       } else {
-        safeBroadcastAndRemove(
+        await safeBroadcastAndRemove(
           `call-session:${callId}`,
           'call-signal',
           { type: 'decline', reason }
@@ -781,12 +791,13 @@ export function cleanUpCall() {
   // Clean up any pending transient Realtime channels (SC-08)
   if (pendingTransientChannels.size > 0) {
     pendingTransientChannels.forEach((ch) => {
+      if (ch.__isFlushing) return; // Allow in-flight broadcast frame to flush over WebSocket
       try { ch.unsubscribe(); } catch (_) {}
       if (supabase) {
         supabase.removeChannel(ch).catch(() => {});
       }
+      pendingTransientChannels.delete(ch);
     });
-    pendingTransientChannels.clear();
   }
 
   if (activeCallChannel) {
