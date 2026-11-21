@@ -3564,7 +3564,11 @@ window.startCall = async function(callType = "video") {
       return;
     }
     console.error("startCall error:", err);
-    toast("Call failed: " + err.message, "err");
+    const isPermDenied = err.name === "NotAllowedError" || err.name === "PermissionDeniedError";
+    const msg = isPermDenied
+      ? "Camera/Microphone permission was denied. Please allow access in browser settings."
+      : "Call failed: " + err.message;
+    toast(msg, "err");
     endActiveCallUI();
   }
 };
@@ -3634,6 +3638,7 @@ function startIncomingCallsListener(userId) {
         showIncomingCallUI(callData);
       } else if (change.type === "removed") {
         if (currentIncomingCallId === change.doc.id) {
+          cleanUpCall();
           endActiveCallUI();
           toast("Call cancelled by caller", "info");
         }
@@ -3701,6 +3706,7 @@ function startIncomingCallsListener(userId) {
       })
       .on('broadcast', { event: 'call-cancelled' }, ({ payload }) => {
         if (payload && currentIncomingCallId === payload.callId) {
+          cleanUpCall();
           endActiveCallUI();
           toast("Call cancelled by caller", "info");
         }
@@ -3787,6 +3793,7 @@ function showIncomingCallUI(callData) {
 // ── ACCEPT INCOMING CALL ──
 window.acceptIncomingCall = async function() {
   if (!currentIncomingCallId) return;
+  const callIdBeingAccepted = currentIncomingCallId;
 
   if (incomingCallTimeout) {
     clearTimeout(incomingCallTimeout);
@@ -3794,7 +3801,6 @@ window.acceptIncomingCall = async function() {
   }
 
   stopRingtoneSound();
-  activeCallConnected = true;
 
   const overlay = document.getElementById("call-overlay");
   const callRoom = document.getElementById("call-room-view");
@@ -3808,19 +3814,50 @@ window.acceptIncomingCall = async function() {
   if (partnerNameEl) partnerNameEl.textContent = callerName;
 
   try {
-    const result = await acceptWebRTCCall(currentIncomingCallId, currentUser.uid);
+    const result = await acceptWebRTCCall(callIdBeingAccepted, currentUser.uid);
+
+    // Set activeCallConnected only AFTER successful connection
+    activeCallConnected = true;
+
     const localVid = document.getElementById("local-video");
     const remoteVid = document.getElementById("remote-video");
 
     if (localVid) localVid.srcObject = result.localStream;
     if (remoteVid) remoteVid.srcObject = result.remoteStream;
 
+    // 1. Configure standard Call Room UI first
     configureCallRoomUI(result.callType, callerName, result.callerPhotoURL);
+
+    // 2. Apply audio-only fallback UI overrides if webcam was unavailable
+    if (result.fallbackAudioOnly) {
+      isVideoDisabled = true;
+      const btn = document.getElementById("btn-toggle-video");
+      const vidIcon = btn?.querySelector(".icon-video");
+      const vidOffIcon = btn?.querySelector(".icon-video-off");
+      if (btn) btn.classList.add("active");
+      if (vidIcon) vidIcon.classList.add("hidden");
+      if (vidOffIcon) vidOffIcon.classList.remove("hidden");
+      if (localVid) localVid.classList.add("hidden");
+      toast("Camera unavailable — joined with audio only", "info");
+    }
+
     startCallTimer();
   } catch (err) {
     console.error("acceptIncomingCall error:", err);
-    toast("Failed to connect call: " + err.message, "err");
-    endActiveCallUI();
+    if (err.name === "AbortError") {
+      if (err.needsUIClose && currentIncomingCallId === callIdBeingAccepted) {
+        endActiveCallUI();
+      }
+      return;
+    }
+    const isPermDenied = err.name === "NotAllowedError" || err.name === "PermissionDeniedError";
+    const msg = isPermDenied
+      ? "Camera/Microphone permission was denied. Please allow access in browser settings."
+      : "Failed to connect call: " + err.message;
+    toast(msg, "err");
+    if (currentIncomingCallId === callIdBeingAccepted) {
+      endActiveCallUI();
+    }
   }
 };
 
@@ -4066,7 +4103,7 @@ registerCallbacks({
   onCallEnded: (reason) => {
     const duration = callDurationSeconds;
     let status = "completed";
-    if (reason === "declined" || reason === "busy") {
+    if (reason === "declined" || reason === "busy" || reason === "media-failed") {
       status = "declined";
     } else if (duration > 0 || activeCallConnected) {
       status = "completed";
@@ -4088,6 +4125,8 @@ registerCallbacks({
     endActiveCallUI();
     if (reason === "busy") {
       toast("User is busy on another call", "err");
+    } else if (reason === "media-failed") {
+      toast("Contact was unable to access microphone/camera", "err");
     } else if (reason === "declined") {
       toast("Contact declined the call", "err");
     } else if (reason === "timeout") {

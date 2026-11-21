@@ -127,17 +127,31 @@ export function registerCallbacks(callbacks) {
 /**
  * Initialize WebRTC connection with local camera and microphone
  */
-async function initializeMedia(callType = "video") {
+async function initializeMedia(callType = "video", allowAudioFallback = false) {
   try {
     localStream = await navigator.mediaDevices.getUserMedia({
       video: callType === "video" ? { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" } : false,
       audio: { echoCancellation: true, noiseSuppression: true }
     });
     remoteStream = new MediaStream();
-    return { localStream, remoteStream };
+    return { localStream, remoteStream, fallbackAudioOnly: false };
   } catch (err) {
+    // If video was requested and fallback is explicitly allowed (callee only), attempt audio-only if camera hardware is missing
+    if (callType === "video" && allowAudioFallback && err.name === "NotFoundError") {
+      try {
+        console.warn("[WebRTC] Video capture failed (no camera found), falling back to audio-only:", err);
+        localStream = await navigator.mediaDevices.getUserMedia({
+          video: false,
+          audio: { echoCancellation: true, noiseSuppression: true }
+        });
+        remoteStream = new MediaStream();
+        return { localStream, remoteStream, fallbackAudioOnly: true };
+      } catch (audioErr) {
+        console.error("Audio fallback also failed:", audioErr);
+        err = audioErr;
+      }
+    }
     console.error("Error accessing media devices:", err);
-    uiCallbacks.onError("Could not access camera/microphone. Please verify device permissions.");
     throw err;
   }
 }
@@ -201,7 +215,7 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
   };
 
   try {
-    const media = await initializeMedia(callType);
+    const media = await initializeMedia(callType, false);
 
     // Checkpoint 1: User may have cancelled while waiting for camera/mic permissions
     if (checkAborted()) {
@@ -413,9 +427,9 @@ export async function startCall(callerUser, calleeUser, callType = "video") {
  * Accepts an incoming call using Dual Signaling (Firebase + Supabase)
  */
 export async function acceptCall(callId, currentUserId) {
+  const callIdToReject = callId;
   try {
     currentCallId = callId;
-    isCallAnswered = true;
 
     const callRef = doc(db, "calls", callId);
     const callDoc = await getDoc(callRef);
@@ -424,7 +438,21 @@ export async function acceptCall(callId, currentUserId) {
     const callData = callDoc.data();
     const callType = callData.callType || "video";
 
-    const media = await initializeMedia(callType);
+    const media = await initializeMedia(callType, true);
+
+    // Checkpoint: Did caller cancel while permission prompt was open?
+    if (currentCallId !== callIdToReject) {
+      console.log("[WebRTC] Call was cancelled by caller while waiting for media permissions");
+      if (localStream) {
+        localStream.getTracks().forEach(t => t.stop());
+        localStream = null;
+      }
+      const abortErr = new Error("Call was cancelled by caller");
+      abortErr.name = "AbortError";
+      throw abortErr;
+    }
+
+    isCallAnswered = true;
     setupPeerConnection();
 
     // Listen for Data Channel from caller
@@ -517,12 +545,45 @@ export async function acceptCall(callId, currentUserId) {
       localStream,
       remoteStream,
       callType,
+      fallbackAudioOnly: Boolean(media?.fallbackAudioOnly),
       callerPhotoURL: callData.callerPhotoURL || null,
       callerName: callData.callerName || "User"
     };
   } catch (err) {
     console.error("Error accepting call:", err);
-    cleanUpCall();
+    const alreadyReplacedOrCleaned = (currentCallId !== callIdToReject);
+    let wasCancelledByCaller = alreadyReplacedOrCleaned;
+
+    if (!wasCancelledByCaller && callIdToReject) {
+      try {
+        const snap = await getDoc(doc(db, "calls", callIdToReject));
+        if (!snap.exists() || snap.data()?.status !== "ringing") {
+          wasCancelledByCaller = true;
+        }
+      } catch (_) {}
+    }
+
+    // 1. Only decline if the call is still active and ringing
+    if (callIdToReject && !wasCancelledByCaller && err.name !== "AbortError") {
+      const isMediaErr = ["NotAllowedError", "PermissionDeniedError", "NotFoundError", "NotReadableError", "OverconstrainedError"].includes(err.name);
+      await declineCall(callIdToReject, isMediaErr ? "media-failed" : "declined").catch((e) => {
+        console.warn("[WebRTC] declineCall failed in acceptCall catch:", e);
+      });
+    }
+
+    // 2. Clean up local state/tracks unless another call/handler already cleaned it up
+    if (!alreadyReplacedOrCleaned) {
+      cleanUpCall();
+    }
+
+    // 3. Convert cancelled-mid-prompt errors to AbortError so app.js won't toast or kill a newer call
+    if (wasCancelledByCaller && err.name !== "AbortError") {
+      const abortErr = new Error("Call was cancelled by caller");
+      abortErr.name = "AbortError";
+      abortErr.needsUIClose = !alreadyReplacedOrCleaned;
+      throw abortErr;
+    }
+
     throw err;
   }
 }
@@ -636,7 +697,9 @@ export function toggleAudio(mute) {
  */
 export function toggleVideo(disable) {
   if (localStream) {
-    localStream.getVideoTracks().forEach(track => {
+    const videoTracks = localStream.getVideoTracks();
+    if (!videoTracks || videoTracks.length === 0) return;
+    videoTracks.forEach(track => {
       track.enabled = !disable;
     });
   }
