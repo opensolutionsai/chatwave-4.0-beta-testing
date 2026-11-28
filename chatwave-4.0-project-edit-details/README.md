@@ -125,3 +125,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 21, 2026 at 11:58 IST
     - **Git Commits**: `a16d593` (`fix(webrtc): notify caller immediately when callee media permission is rejected (SC-09)`), `660dbaa` (`fix(webrtc): patch decline broadcast flush, query removal guard, and camera fallback UI (SC-09)`), and `f1534bf` ([`f1534bf-2026-11-21-15-44-sc09-call-id-clearing-and-self-transition-tracking.md`](./f1534bf-2026-11-21-15-44-sc09-call-id-clearing-and-self-transition-tracking.md))
     - **Topic**: Prevented caller hanging on callee media permission denial via instant dual-signaling rejection with 'media-failed' reason, dual mid-prompt cancellation guards, callee-only audio fallback with UI synchronization, deferred incoming call ID clearing, explicit self-transition tracking to protect against false query removal cancels, and deduplicated chat logging.
+
+21. [Issue #021: Missing ICE / Peer Connection Disconnect Listeners Fix](./ff85401-2026-11-28-09-56-ice-connection-disconnect-listeners-fix.md)
+    - **File**: `ff85401-2026-11-28-09-56-ice-connection-disconnect-listeners-fix.md`
+    - **Date & Time**: November 28, 2026 at 09:56 IST
+    - **Git Commit**: `ff85401` (`fix(webrtc): add ICE and peer connection disconnect listeners with recovery grace period (SC-10)`)
+    - **Topic**: Prevented users from becoming trapped with frozen video and ticking timers on network drop or ICE failure by attaching connection and ICE state listeners, a 5-second reconnection grace period with dual-state health verification, and offline-safe synchronous teardown with dedicated UI toasts.
