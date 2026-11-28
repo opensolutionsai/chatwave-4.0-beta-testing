@@ -31,6 +31,7 @@ let supabase = null;
 
 // State variables
 let localStream = null;
+let screenStream = null;
 let remoteStream = null;
 let peerConnection = null;
 let currentCallId = null;
@@ -617,6 +618,16 @@ export async function acceptCall(callId, currentUserId) {
     const offerDescription = new RTCSessionDescription(callData.offer);
     await peerConnection.setRemoteDescription(offerDescription);
 
+    // Allow audio-only fallback callees (no webcam) in video calls to transmit screen share
+    if (media.fallbackAudioOnly && typeof peerConnection.getTransceivers === "function") {
+      const videoTransceiver = peerConnection.getTransceivers().find(
+        t => t.receiver?.track?.kind === "video"
+      );
+      if (videoTransceiver && videoTransceiver.direction === "recvonly") {
+        videoTransceiver.direction = "sendrecv";
+      }
+    }
+
     // Create SDP Answer
     const answerDescription = await peerConnection.createAnswer();
     await peerConnection.setLocalDescription(answerDescription);
@@ -783,6 +794,7 @@ export async function declineCall(callId, reason = "declined") {
  * Cancels or terminates the active call
  */
 export async function hangUpCall(duration = null) {
+  stopScreenShareTracks();
   if (dialingTimeout) {
     clearTimeout(dialingTimeout);
     dialingTimeout = null;
@@ -860,42 +872,127 @@ export function toggleVideo(disable) {
 }
 
 /**
- * Screen Sharing Implementation
+ * Stops all tracks on any MediaStream and clears onended handlers
+ */
+function stopStreamTracks(stream) {
+  if (!stream) return;
+  stream.getTracks().forEach((track) => {
+    try {
+      track.onended = null;
+      track.stop();
+    } catch (_) {}
+  });
+}
+
+/**
+ * Stops all tracks on the active screen-share stream and resets state
+ */
+function stopScreenShareTracks() {
+  stopStreamTracks(screenStream);
+  screenStream = null;
+}
+
+/**
+ * Locates the video RTCRtpSender, falling back to video transceivers
+ * (e.g. when local camera track is absent after SC-09 audio fallback)
+ */
+function findVideoSender(pc) {
+  if (!pc) return null;
+  const senders = pc.getSenders();
+  const trackSender = senders.find(s => s.track && s.track.kind === 'video');
+  if (trackSender) return trackSender;
+  if (typeof pc.getTransceivers === "function") {
+    const videoTransceiver = pc.getTransceivers().find(
+      t => t.receiver?.track?.kind === 'video'
+    );
+    if (videoTransceiver?.sender) return videoTransceiver.sender;
+  }
+  return null;
+}
+
+/**
+ * Screen Sharing Implementation (SC-11)
  */
 export async function toggleScreenShare(enable, onStopCallback) {
-  if (!peerConnection) return null;
+  if (!enable) {
+    try {
+      if (peerConnection && peerConnection.signalingState !== "closed") {
+        const videoTrack = localStream ? localStream.getVideoTracks()[0] : null;
+        const sender = findVideoSender(peerConnection);
+        if (sender) {
+          await sender.replaceTrack(videoTrack || null);
+        }
+      }
+    } catch (err) {
+      console.warn("[WebRTC] Failed to revert video sender during screen share stop:", err);
+    } finally {
+      stopScreenShareTracks();
+    }
+    return null;
+  }
+
+  if (!peerConnection) {
+    stopScreenShareTracks();
+    return null;
+  }
+
+  const senderBefore = findVideoSender(peerConnection);
+  if (!senderBefore) {
+    console.warn("[WebRTC] Cannot start screen share: no video sender on peer connection.");
+    return null;
+  }
+
+  if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== "function") {
+    throw new Error("Screen sharing is not supported on this browser/device");
+  }
+
+  const pcAtStart = peerConnection;
+  const callIdAtStart = currentCallId;
+
+  // Clean up any previously lingering screen stream before starting a new capture
+  stopScreenShareTracks();
+
   try {
-    if (enable) {
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true
-      });
-      const videoTrack = screenStream.getVideoTracks()[0];
+    const capturedStream = await navigator.mediaDevices.getDisplayMedia({
+      video: true
+    });
 
-      // Replace the video track in peer connection
-      const senders = peerConnection.getSenders();
-      const sender = senders.find(s => s.track && s.track.kind === 'video');
-      if (sender) {
-        sender.replaceTrack(videoTrack);
-      }
-
-      // Automatically handle screen sharing stop button of the browser
-      videoTrack.onended = () => {
-        toggleScreenShare(false, onStopCallback);
-        if (onStopCallback) onStopCallback();
-      };
-
-      return screenStream;
-    } else {
-      // Revert back to camera stream
-      const videoTrack = localStream ? localStream.getVideoTracks()[0] : null;
-      const senders = peerConnection.getSenders();
-      const sender = senders.find(s => s.track && s.track.kind === 'video');
-      if (sender && videoTrack) {
-        sender.replaceTrack(videoTrack);
-      }
+    // If call ended or switched while the browser screen-picker dialog was open
+    if (!peerConnection || peerConnection !== pcAtStart || !currentCallId || currentCallId !== callIdAtStart) {
+      console.warn("[WebRTC] Call ended while screen share picker was open; stopping captured tracks.");
+      stopStreamTracks(capturedStream);
       return null;
     }
+
+    const videoTrack = capturedStream.getVideoTracks()[0];
+    if (!videoTrack) {
+      stopStreamTracks(capturedStream);
+      return null;
+    }
+
+    screenStream = capturedStream;
+
+    const sender = findVideoSender(peerConnection);
+    if (!sender) {
+      stopScreenShareTracks();
+      return null;
+    }
+
+    await sender.replaceTrack(videoTrack);
+
+    // Automatically handle screen sharing stop button of the browser
+    videoTrack.onended = () => {
+      if (screenStream !== capturedStream) return;
+      toggleScreenShare(false, onStopCallback)
+        .catch((err) => console.warn("[WebRTC] Failed to revert screen share on track ended:", err))
+        .finally(() => {
+          if (onStopCallback) onStopCallback();
+        });
+    };
+
+    return capturedStream;
   } catch (err) {
+    stopScreenShareTracks();
     console.error("Screen share failed:", err);
     throw err;
   }
@@ -923,6 +1020,7 @@ export function cleanUpCall() {
     localStream.getTracks().forEach(track => track.stop());
     localStream = null;
   }
+  stopScreenShareTracks();
   remoteStream = null;
 
   if (peerConnection) {

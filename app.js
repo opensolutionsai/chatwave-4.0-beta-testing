@@ -3302,6 +3302,8 @@ let callTimer = null;
 let isAudioMuted = false;
 let isVideoDisabled = false;
 let isScreenSharing = false;
+let isScreenSharePending = false;
+let screenShareAttemptSeq = 0;
 let isCallMinimized = false;
 let audioRingingEl = null;
 
@@ -3921,6 +3923,7 @@ function configureCallRoomUI(callType, partnerName, partnerPhotoURL) {
   const localContainer = document.getElementById("local-video-container");
   const remoteVid = document.getElementById("remote-video");
   const btnToggleVideo = document.getElementById("btn-toggle-video");
+  const btnShareScreen = document.getElementById("btn-share-screen");
 
   if (voiceNameEl) voiceNameEl.textContent = partnerName || "Partner";
 
@@ -3930,6 +3933,7 @@ function configureCallRoomUI(callType, partnerName, partnerPhotoURL) {
     if (localContainer) localContainer.classList.add("hidden");
     if (remoteVid) remoteVid.classList.add("hidden");
     if (btnToggleVideo) btnToggleVideo.style.display = "none";
+    if (btnShareScreen) btnShareScreen.style.display = "none";
   } else {
     if (voiceContainer) voiceContainer.classList.add("hidden");
     if (localContainer) localContainer.classList.remove("hidden");
@@ -3937,6 +3941,7 @@ function configureCallRoomUI(callType, partnerName, partnerPhotoURL) {
     if (localVid) localVid.classList.remove("hidden");
     if (remoteVid) remoteVid.classList.remove("hidden");
     if (btnToggleVideo) btnToggleVideo.style.display = "";
+    if (btnShareScreen) btnShareScreen.style.display = "";
   }
 }
 
@@ -4000,6 +4005,8 @@ function endActiveCallUI() {
   isAudioMuted = false;
   isVideoDisabled = false;
   isScreenSharing = false;
+  isScreenSharePending = false;
+  screenShareAttemptSeq++;
   isCallMinimized = false;
 
   const btnAudio = document.getElementById("btn-toggle-audio");
@@ -4070,22 +4077,46 @@ window.toggleCallVideo = function() {
 };
 
 window.toggleCallScreen = async function() {
+  if (isScreenSharePending) return;
+  isScreenSharePending = true;
+  const attemptSeq = ++screenShareAttemptSeq;
+  const sessionAtStart = activeCallSessionId;
+  const btn = document.getElementById("btn-share-screen");
+
   try {
-    const btn = document.getElementById("btn-share-screen");
     if (!isScreenSharing) {
-      await toggleWebRTCScreenShare(true, () => {
+      const stream = await toggleWebRTCScreenShare(true, () => {
+        if (activeCallSessionId !== sessionAtStart) return;
         isScreenSharing = false;
         if (btn) btn.classList.remove("active");
       });
-      isScreenSharing = true;
-      if (btn) btn.classList.add("active");
+      if (activeCallSessionId !== sessionAtStart) return;
+      if (stream) {
+        isScreenSharing = true;
+        if (btn) btn.classList.add("active");
+      } else {
+        isScreenSharing = false;
+        if (btn) btn.classList.remove("active");
+      }
     } else {
       await toggleWebRTCScreenShare(false);
+      if (activeCallSessionId !== sessionAtStart) return;
       isScreenSharing = false;
       if (btn) btn.classList.remove("active");
     }
   } catch (err) {
     console.warn("Screen share error:", err);
+    if (activeCallSessionId === sessionAtStart) {
+      isScreenSharing = false;
+      if (btn) btn.classList.remove("active");
+      if (err?.name !== "NotAllowedError" && err?.name !== "AbortError") {
+        toast("Unable to share screen: " + (err?.message || "Unknown error"), "err");
+      }
+    }
+  } finally {
+    if (screenShareAttemptSeq === attemptSeq) {
+      isScreenSharePending = false;
+    }
   }
 };
 
