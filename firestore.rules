@@ -9,52 +9,96 @@ service cloud.firestore {
     // Collection: users
     // Document ID: {uid} (Firebase Auth UID)
     // Fields:
-    //   - uid: string (required) - Firebase Auth user ID
-    //   - name: string (optional) - Display name
-    //   - email: string (optional) - User email address
-    //   - photoURL: string (optional) - Profile photo URL
-    //   - phone: string (optional) - Phone number
-    //   - publicKey: map/string (optional) - E2EE public key
-    //   - encryptedPrivKey: string (optional) - Encrypted private key backup
-    //   - blockedUsers: list of strings (optional) - List of blocked UIDs
-    //   - createdAt: timestamp (optional)
+    //   - uid: string (optional, immutable if set, must match {uid}) - Firebase Auth user ID
+    //   - name: string (optional, max 150) - Display name
+    //   - email: string (optional, max 320) - User email address
+    //   - phone: string (optional, max 40) - Phone number
+    //   - photoURL: string (optional, max 2048) - Profile photo URL
+    //   - statusMsg: string (optional, max 500) - Profile status message
+    //   - publicKey: map/string (optional) - Active E2EE ECDH public key (JWK map or legacy string)
+    //   - publicKeyId: string (optional, max 256) - Active E2EE public key identifier
+    //   - publicKeyHistory: map (optional, max 200 entries) - Map of keyId -> historical JWK map
+    //   - encryptedPrivKey: string (optional, legacy) - Removable via deleteField() after vault migration
+    //   - blockedUsers: list of strings (optional, max 1000) - List of blocked UIDs
+    //   - createdAt: timestamp (optional, immutable once set) - Account creation timestamp
+    //   - updatedAt: timestamp (optional) - Last profile/key-rotation update timestamp
+    //
+    // Subcollection: users/{uid}/private
+    // Document ID: vault (owner-only E2EE key vault)
+    // Fields:
+    //   - v: number (optional, 0..1000) - Vault schema version
+    //   - encryptedPrivKey: string/map/null (optional) - PIN/passphrase-wrapped private key bundle
+    //   - recoveryEncryptedPrivKey: string/map/null (optional) - Recovery-key-wrapped private key bundle
+    //   - legacyEncryptedPrivKey: string/null (optional) - Migrated legacy ciphertext backup
+    //   - activeKeyId: string/null (optional, max 256) - Currently active E2EE key ID
+    //   - updatedAt: timestamp/int/string/null (optional) - Last vault update timestamp
+    //   - migratedAt: timestamp/int/string/null (optional) - Legacy vault migration timestamp
     //
     // Collection: conversations
     // Document ID: {convId}
     // Fields:
-    //   - participants: list of strings (required) - Array of UIDs in conversation
-    //   - lastMsg: string (optional)
-    //   - updatedAt: timestamp (optional)
-    //   - hiddenUI: map (optional) - Per-user visibility flags
-    //   - cleared: map (optional) - Per-user clear history timestamps
-    //   - unread: map (optional) - Per-user unread counts
+    //   - participants: list of strings (required, max 256) - Array of UIDs in conversation
+    //   - isGroup: bool (optional, immutable once set) - True for group chats
+    //   - groupName: string (optional, max 200) - Group title
+    //   - groupDesc: string (optional, max 1000) - Group description
+    //   - groupPhotoURL: string (optional, max 2048) - Group avatar URL
+    //   - createdBy: string (optional, immutable once set, max 128) - Creator UID
+    //   - admins: list (optional, max 100) - Group admin UIDs
+    //   - lastMsg: string (optional, max 16384) - Latest message snippet (plaintext or E2EE ciphertext)
+    //   - lastMsgEncrypted: bool (optional) - Whether lastMsg is E2EE encrypted
+    //   - lastMsgIv: string (optional, max 256) - Initialization vector for encrypted lastMsg
+    //   - lastMsgSenderKeyId: string (optional, max 256) - Sender key ID used for lastMsg
+    //   - lastMsgRecipientKeyId: string (optional, max 256) - Recipient key ID used for lastMsg
+    //   - lastMsgSenderId: string (optional, max 128) - UID of sender who authored lastMsg
+    //   - lastMessage: string (optional, legacy, max 16384) - Removable via deleteField()
+    //   - lastAt: timestamp (optional) - Latest activity timestamp
+    //   - updatedAt: timestamp (optional) - Document update timestamp
+    //   - createdAt: timestamp (optional) - Creation timestamp
+    //   - hiddenUI: map (optional, max 256) - Per-user visibility flags
+    //   - cleared: map (optional, max 256) - Per-user clear history timestamps
+    //   - unread: map (optional, max 256) - Per-user unread counts
+    //   - lastReadId: map (optional, max 256) - Per-user last read message IDs
+    //   - lastReadTs: map (optional, max 256) - Per-user last read timestamps
     //
     // Subcollection: conversations/{convId}/messages
     // Document ID: {msgId}
     // Fields:
-    //   - senderId: string (required) - UID of sender
-    //   - text: string (optional) - Plaintext or encrypted message payload
-    //   - createdAt: timestamp (optional)
-    //   - encrypted: bool (optional)
-    //   - replyTo: map (optional)
-    //   - image: string (optional)
+    //   - senderId: string (required, immutable on update, max 128) - UID of sender
+    //   - text: string (optional, max 65536) - Plaintext or encrypted message payload
+    //   - createdAt: timestamp (optional) - Message creation timestamp
+    //   - encrypted: bool (optional) - Whether payload is E2EE encrypted
+    //   - senderKeyId: string (optional, max 256) - Sender key ID used for ECDH derivation
+    //   - recipientKeyId: string (optional, max 256) - Recipient key ID used for ECDH derivation
+    //   - replyTo: map (optional, max 10) - Quoted message snippet
+    //   - preview: string/map (optional) - Link preview (encrypted string or metadata map)
+    //   - image: string (optional, max 8192) - Image URL or encrypted URL
+    //   - audio: string/map (optional) - Voice note payload or URL
+    //   - senderName: string (optional, max 150) - Denormalized sender name for groups
+    //   - senderPhotoURL: string (optional, max 2048) - Denormalized sender avatar for groups
+    //   - type: string (optional) - 'call' | 'system' | 'text' | 'image' | 'audio'
+    //   - callId: string/null (optional, max 128) - Call session ID for call log messages
+    //   - receiverId: string (optional, max 128) - Callee UID for call log messages
+    //   - callType: string (optional) - 'voice' | 'video'
+    //   - callStatus: string (optional) - 'completed' | 'missed' | 'declined' | 'cancelled' | 'busy'
+    //   - duration: number (optional, 0..864000) - Call duration in seconds
     //
     // Collection: calls
     // Document ID: {callId}
     // Fields:
-    //   - callId: string (required) - Call session ID
-    //   - callerId: string (required, immutable) - UID of caller
-    //   - callerName: string (optional) - Display name of caller
-    //   - callerEmail: string (optional)
-    //   - callerPhotoURL: string (optional)
-    //   - calleeId: string (required, immutable) - UID of target peer
-    //   - calleeName: string (optional)
-    //   - calleeEmail: string (optional)
+    //   - callId: string (optional, max 128) - Call session ID
+    //   - callerId: string (required, immutable, max 128) - UID of caller
+    //   - callerName: string (optional, max 150) - Display name of caller
+    //   - callerEmail: string (optional, max 320)
+    //   - callerPhotoURL: string (optional, max 2048)
+    //   - calleeId: string (required, immutable, max 128) - UID of target peer
+    //   - calleeName: string (optional, max 150)
+    //   - calleeEmail: string (optional, max 320)
     //   - offer: map (required, immutable) - WebRTC SDP offer { sdp: string, type: 'offer' }
     //   - answer: map (optional) - WebRTC SDP answer { sdp: string, type: 'answer' }
     //   - status: string (required) - 'ringing' | 'accepted' | 'declined' | 'ended' | 'busy'
+    //   - reason: string (optional, max 128) - End/decline reason (e.g. 'busy', 'timeout', 'media-failed')
     //   - callType: string (required, immutable) - 'voice' | 'video'
-    //   - duration: number (optional) - Call duration in seconds
+    //   - duration: number (optional, 0..864000) - Call duration in seconds
     //   - createdAt: timestamp (required, immutable)
     //
     // ===============================================================
@@ -75,6 +119,222 @@ service cloud.firestore {
         (request.auth.uid == data.callerId || request.auth.uid == data.calleeId);
     }
 
+    function isConvParticipant(convId) {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/conversations/$(convId)) &&
+        request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participants;
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function affectedKeysOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
+
+    function isNullableString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidTimestampLike(val) {
+      return val == null ||
+        val is timestamp ||
+        val is int ||
+        (val is string && val.size() <= 64);
+    }
+
+    function isValidWrappedKeyBlob(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= 131072) ||
+        (data[field] is map && data[field].size() <= 200);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+    function userAllowedFields() {
+      return [
+        'uid', 'name', 'email', 'phone', 'photoURL', 'statusMsg',
+        'publicKey', 'publicKeyId', 'publicKeyHistory',
+        'encryptedPrivKey', 'blockedUsers', 'createdAt', 'updatedAt'
+      ];
+    }
+
+    function isValidUserData(data, uid) {
+      return (!('uid' in data) || (data.uid is string && data.uid == uid)) &&
+        isNullableString(data, 'name', 150) &&
+        isNullableString(data, 'email', 320) &&
+        isNullableString(data, 'phone', 40) &&
+        isNullableString(data, 'photoURL', 2048) &&
+        isNullableString(data, 'statusMsg', 500) &&
+        (!('publicKey' in data) || data.publicKey == null ||
+          (data.publicKey is map && data.publicKey.size() <= 20) ||
+          (data.publicKey is string && data.publicKey.size() <= 4096)) &&
+        isNullableString(data, 'publicKeyId', 256) &&
+        (!('publicKeyHistory' in data) || data.publicKeyHistory == null ||
+          (data.publicKeyHistory is map && data.publicKeyHistory.size() <= 200)) &&
+        isNullableString(data, 'encryptedPrivKey', 32768) &&
+        (!('blockedUsers' in data) || data.blockedUsers == null ||
+          (data.blockedUsers is list && data.blockedUsers.size() <= 1000)) &&
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp);
+    }
+
+    function isValidPrivateVault(data) {
+      return hasOnlyAllowedFields([
+          'v', 'encryptedPrivKey', 'recoveryEncryptedPrivKey',
+          'legacyEncryptedPrivKey', 'activeKeyId', 'updatedAt', 'migratedAt'
+        ]) &&
+        (!('v' in data) || (data.v is number && data.v >= 0 && data.v <= 1000)) &&
+        isValidWrappedKeyBlob(data, 'encryptedPrivKey') &&
+        isValidWrappedKeyBlob(data, 'recoveryEncryptedPrivKey') &&
+        isNullableString(data, 'legacyEncryptedPrivKey', 131072) &&
+        isNullableString(data, 'activeKeyId', 256) &&
+        (!('updatedAt' in data) || isValidTimestampLike(data.updatedAt)) &&
+        (!('migratedAt' in data) || isValidTimestampLike(data.migratedAt));
+    }
+
+    function isValidConversation(data) {
+      return data.size() <= 40 &&
+        'participants' in data &&
+        data.participants is list &&
+        data.participants.size() <= 256 &&
+        (!('isGroup' in data) || data.isGroup is bool) &&
+        isNullableString(data, 'groupName', 200) &&
+        isNullableString(data, 'groupDesc', 1000) &&
+        isNullableString(data, 'groupPhotoURL', 2048) &&
+        isNullableString(data, 'createdBy', 128) &&
+        (!('admins' in data) || data.admins == null ||
+          (data.admins is list && data.admins.size() <= 100)) &&
+        isNullableString(data, 'lastMsg', 16384) &&
+        isNullableString(data, 'lastMessage', 16384) &&
+        (!('lastMsgEncrypted' in data) || data.lastMsgEncrypted == null || data.lastMsgEncrypted is bool) &&
+        isNullableString(data, 'lastMsgIv', 256) &&
+        isNullableString(data, 'lastMsgSenderKeyId', 256) &&
+        isNullableString(data, 'lastMsgRecipientKeyId', 256) &&
+        isNullableString(data, 'lastMsgSenderId', 128) &&
+        (!('lastAt' in data) || data.lastAt == null || data.lastAt is timestamp) &&
+        (!('updatedAt' in data) || data.updatedAt == null || data.updatedAt is timestamp) &&
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+        (!('hiddenUI' in data) || data.hiddenUI == null ||
+          (data.hiddenUI is map && data.hiddenUI.size() <= 256)) &&
+        (!('cleared' in data) || data.cleared == null ||
+          (data.cleared is map && data.cleared.size() <= 256)) &&
+        (!('unread' in data) || data.unread == null ||
+          (data.unread is map && data.unread.size() <= 256)) &&
+        (!('lastReadId' in data) || data.lastReadId == null ||
+          (data.lastReadId is map && data.lastReadId.size() <= 256)) &&
+        (!('lastReadTs' in data) || data.lastReadTs == null ||
+          (data.lastReadTs is map && data.lastReadTs.size() <= 256));
+    }
+
+    function messageAllowedFields() {
+      return [
+        'senderId', 'createdAt', 'text', 'encrypted',
+        'senderKeyId', 'recipientKeyId',
+        'image', 'audio', 'replyTo', 'preview',
+        'senderName', 'senderPhotoURL',
+        'type', 'callId', 'receiverId', 'callType', 'callStatus', 'duration'
+      ];
+    }
+
+    function isValidMessage(data) {
+      return 'senderId' in data &&
+        data.senderId is string &&
+        data.senderId.size() > 0 &&
+        data.senderId.size() <= 128 &&
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is timestamp) &&
+        isNullableString(data, 'text', 65536) &&
+        (!('encrypted' in data) || data.encrypted == null || data.encrypted is bool) &&
+        isNullableString(data, 'senderKeyId', 256) &&
+        isNullableString(data, 'recipientKeyId', 256) &&
+        isNullableString(data, 'image', 8192) &&
+        (!('audio' in data) || data.audio == null ||
+          (data.audio is string && data.audio.size() <= 8192) ||
+          (data.audio is map && data.audio.size() <= 10)) &&
+        (!('replyTo' in data) || data.replyTo == null ||
+          (data.replyTo is map && data.replyTo.size() <= 10)) &&
+        (!('preview' in data) || data.preview == null ||
+          (data.preview is string && data.preview.size() <= 16384) ||
+          (data.preview is map && data.preview.size() <= 10)) &&
+        isNullableString(data, 'senderName', 150) &&
+        isNullableString(data, 'senderPhotoURL', 2048) &&
+        (!('type' in data) ||
+          (data.type is string && data.type in ['call', 'system', 'text', 'image', 'audio'])) &&
+        isNullableString(data, 'callId', 128) &&
+        isNullableString(data, 'receiverId', 128) &&
+        (!('callType' in data) ||
+          (data.callType is string && data.callType in ['voice', 'video'])) &&
+        (!('callStatus' in data) ||
+          (data.callStatus is string && data.callStatus in ['completed', 'missed', 'declined', 'cancelled', 'busy'])) &&
+        (!('duration' in data) ||
+          (data.duration is number && data.duration >= 0 && data.duration <= 864000));
+    }
+
+    function isValidCallCreate(data) {
+      return hasOnlyAllowedFields([
+          'callId', 'callerId', 'callerName', 'callerEmail', 'callerPhotoURL',
+          'calleeId', 'calleeName', 'calleeEmail',
+          'offer', 'status', 'callType', 'createdAt'
+        ]) &&
+        isNullableString(data, 'callId', 128) &&
+        data.callerId == request.auth.uid &&
+        isNullableString(data, 'callerName', 150) &&
+        isNullableString(data, 'callerEmail', 320) &&
+        isNullableString(data, 'callerPhotoURL', 2048) &&
+        data.calleeId is string &&
+        data.calleeId.size() > 0 &&
+        data.calleeId.size() <= 128 &&
+        data.calleeId != request.auth.uid &&
+        isNullableString(data, 'calleeName', 150) &&
+        isNullableString(data, 'calleeEmail', 320) &&
+        data.status == "ringing" &&
+        data.callType in ["voice", "video"] &&
+        data.offer is map &&
+        data.offer.size() <= 10 &&
+        data.offer.type == "offer" &&
+        data.offer.sdp is string &&
+        data.offer.sdp.size() > 0 &&
+        data.offer.sdp.size() <= 65536 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCallUpdate(newData, oldData) {
+      return affectedKeysOnly(['answer', 'status', 'reason', 'duration']) &&
+        newData.callerId == oldData.callerId &&
+        newData.calleeId == oldData.calleeId &&
+        newData.callType == oldData.callType &&
+        newData.offer.sdp == oldData.offer.sdp &&
+        newData.offer.type == oldData.offer.type &&
+        (!('createdAt' in oldData) || newData.createdAt == oldData.createdAt) &&
+        isNullableString(newData, 'reason', 128) &&
+        (!('duration' in newData) ||
+          (newData.duration is number && newData.duration >= 0 && newData.duration <= 864000)) &&
+        newData.status in ["ringing", "accepted", "declined", "ended", "busy"] &&
+        (
+          // Acceptance by callee (with valid answer SDP)
+          (oldData.status == "ringing" &&
+           newData.status == "accepted" &&
+           request.auth.uid == oldData.calleeId &&
+           newData.answer is map &&
+           newData.answer.size() <= 10 &&
+           newData.answer.type == "answer" &&
+           newData.answer.sdp is string &&
+           newData.answer.sdp.size() > 0 &&
+           newData.answer.sdp.size() <= 65536) ||
+          // Rejection / Decline or Busy by callee
+          (oldData.status == "ringing" &&
+           newData.status in ["declined", "busy"] &&
+           request.auth.uid == oldData.calleeId) ||
+          // Terminate / Cancel by either participant
+          (newData.status == "ended")
+        );
+    }
+
     // ===============================================================
     // Rules
     // ===============================================================
@@ -82,40 +342,88 @@ service cloud.firestore {
     // 1. Users collection
     match /users/{uid} {
       allow read: if isAuthenticated();
-      allow write: if isOwner(uid);
+
+      allow create: if isOwner(uid) &&
+                      hasOnlyAllowedFields(userAllowedFields()) &&
+                      isValidUserData(request.resource.data, uid);
+
+      allow update: if isOwner(uid) &&
+                      affectedKeysOnly(userAllowedFields()) &&
+                      isValidUserData(request.resource.data, uid) &&
+                      (!('uid' in resource.data) || request.resource.data.uid == resource.data.uid) &&
+                      (!('createdAt' in resource.data) || request.resource.data.createdAt == resource.data.createdAt);
+
+      allow delete: if isOwner(uid);
+
+      // Owner-only WhatsApp-style private E2EE key vault
+      match /private/{docId} {
+        allow read: if isOwner(uid) && docId == "vault";
+        allow create, update: if isOwner(uid) &&
+                                docId == "vault" &&
+                                isValidPrivateVault(request.resource.data);
+        allow delete: if isOwner(uid) && docId == "vault";
+      }
     }
 
     // 2. Conversations collection
     match /conversations/{convId} {
-      allow read: if isAuthenticated()
-                  && resource != null
-                  && request.auth.uid in resource.data.participants;
+      allow read: if isAuthenticated() &&
+                    resource != null &&
+                    request.auth.uid in resource.data.participants;
 
-      allow create: if isAuthenticated()
-                    && request.auth.uid in request.resource.data.participants;
+      allow create: if isAuthenticated() &&
+                      isValidConversation(request.resource.data) &&
+                      request.resource.data.participants.size() >= 1 &&
+                      request.auth.uid in request.resource.data.participants;
 
-      allow update, delete: if isAuthenticated()
-                    && resource != null
-                    && request.auth.uid in resource.data.participants;
+      allow update: if isAuthenticated() &&
+                      resource != null &&
+                      request.auth.uid in resource.data.participants &&
+                      isValidConversation(request.resource.data) &&
+                      (!('createdBy' in resource.data) ||
+                       !('createdBy' in request.resource.data) ||
+                       request.resource.data.createdBy == resource.data.createdBy) &&
+                      (!('isGroup' in resource.data) ||
+                       !('isGroup' in request.resource.data) ||
+                       request.resource.data.isGroup == resource.data.isGroup);
+
+      allow delete: if isAuthenticated() &&
+                      resource != null &&
+                      request.auth.uid in resource.data.participants;
 
       // Messages sub-collection
       match /messages/{msgId} {
-        allow read: if isAuthenticated();
+        allow read: if isConvParticipant(convId);
 
         allow create: if isAuthenticated() &&
-                      (request.auth.uid == request.resource.data.senderId ||
-                       (request.resource.data.type == "call" &&
-                        request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participants));
+                        hasOnlyAllowedFields(messageAllowedFields()) &&
+                        isValidMessage(request.resource.data) &&
+                        (
+                          (request.auth.uid == request.resource.data.senderId &&
+                           (('type' in request.resource.data && request.resource.data.type == "system") ||
+                            isConvParticipant(convId))) ||
+                          ('type' in request.resource.data &&
+                           request.resource.data.type == "call" &&
+                           isConvParticipant(convId))
+                        );
 
         allow update: if isAuthenticated() &&
-                      resource != null &&
-                      resource.data.type == "call" &&
-                      request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participants;
+                        resource != null &&
+                        'type' in resource.data &&
+                        resource.data.type == "call" &&
+                        'type' in request.resource.data &&
+                        request.resource.data.type == "call" &&
+                        isConvParticipant(convId) &&
+                        affectedKeysOnly(messageAllowedFields()) &&
+                        isValidMessage(request.resource.data) &&
+                        request.resource.data.senderId == resource.data.senderId;
 
         allow delete: if isAuthenticated() &&
-                      (request.auth.uid == resource.data.senderId ||
-                       (resource.data.type == "call" &&
-                        request.auth.uid in get(/databases/$(database)/documents/conversations/$(convId)).data.participants));
+                        resource != null &&
+                        (request.auth.uid == resource.data.senderId ||
+                         ('type' in resource.data &&
+                          resource.data.type == "call" &&
+                          isConvParticipant(convId)));
       }
     }
 
@@ -125,48 +433,18 @@ service cloud.firestore {
       // This also safely authorizes:
       // query(collection(db, "calls"), where("calleeId", "==", auth.uid), where("status", "==", "ringing"))
       allow read: if isAuthenticated() &&
-                     resource != null &&
-                     isCallParticipant(resource.data);
+                    resource != null &&
+                    isCallParticipant(resource.data);
 
       // CREATE: Initiated only by the authenticated caller with initial 'ringing' state
       allow create: if isAuthenticated() &&
-                      request.resource.data.callerId == request.auth.uid &&
-                      request.resource.data.calleeId is string &&
-                      request.resource.data.calleeId != request.auth.uid &&
-                      request.resource.data.status == "ringing" &&
-                      request.resource.data.callType in ["voice", "video"] &&
-                      request.resource.data.offer is map &&
-                      request.resource.data.offer.type == "offer" &&
-                      request.resource.data.offer.sdp is string;
+                      isValidCallCreate(request.resource.data);
 
-      // UPDATE: Lifecycle updates (accept, decline, end)
+      // UPDATE: Lifecycle updates (accept, decline, busy, end)
       allow update: if isAuthenticated() &&
                       resource != null &&
                       isCallParticipant(resource.data) &&
-                      // Core immutable fields: caller, callee, original offer, callType must not change
-                      request.resource.data.callerId == resource.data.callerId &&
-                      request.resource.data.calleeId == resource.data.calleeId &&
-                      request.resource.data.callType == resource.data.callType &&
-                      request.resource.data.offer.sdp == resource.data.offer.sdp &&
-                      request.resource.data.offer.type == resource.data.offer.type &&
-                      // Status must be one of the recognized states
-                      request.resource.data.status in ["ringing", "accepted", "declined", "ended", "busy"] &&
-                      // Valid state transition logic
-                      (
-                        // Acceptance by callee (with valid answer SDP)
-                        (resource.data.status == "ringing" &&
-                         request.resource.data.status == "accepted" &&
-                         request.auth.uid == resource.data.calleeId &&
-                         request.resource.data.answer is map &&
-                         request.resource.data.answer.type == "answer" &&
-                         request.resource.data.answer.sdp is string) ||
-                        // Rejection / Decline or Busy by callee
-                        (resource.data.status == "ringing" &&
-                         request.resource.data.status in ["declined", "busy"] &&
-                         request.auth.uid == resource.data.calleeId) ||
-                        // Terminate / Cancel by either participant
-                        (request.resource.data.status == "ended")
-                      );
+                      isValidCallUpdate(request.resource.data, resource.data);
 
       // DELETE: Either participant can clean up terminated call records
       allow delete: if isAuthenticated() &&

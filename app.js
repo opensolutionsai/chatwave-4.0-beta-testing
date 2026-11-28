@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, onIdTokenChanged, sendEmailVerification, sendPasswordResetEmail, updateProfile, GoogleAuthProvider, signInWithPopup, deleteUser } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
-import { initializeFirestore, persistentLocalCache, doc, setDoc, getDoc, getDocs, updateDoc, deleteDoc, collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp, writeBatch, limit, Timestamp, increment, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, onIdTokenChanged, sendEmailVerification, sendPasswordResetEmail, updateProfile, GoogleAuthProvider, signInWithPopup, deleteUser, EmailAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup, reauthenticateWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { initializeFirestore, persistentLocalCache, doc, setDoc, getDoc, getDocFromServer, getDocs, updateDoc, deleteDoc, deleteField, collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp, writeBatch, limit, Timestamp, increment, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import {
   initWebRTC,
@@ -190,143 +190,148 @@ async function fetchUserCached(uid) {
   return null;
 }
 
-// ── E2EE CRYPTO UTILITIES ──
+// ── E2EE CRYPTO & ZERO-KNOWLEDGE VAULT UTILITIES ──
+const VAULT_KDF_ITERATIONS = 210000;
+const LEGACY_KDF_ITERATIONS = 100000;
+const CROCKFORD_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const PENDING_KEY_RESET_STORAGE = "cw_pending_key_reset";
+const MAX_PIN_ATTEMPTS = 5;
+const PIN_COOLDOWN_MS = 15000;
+
 let myPrivateKey = null;
-let currentSharedKey = null;
+let myKeyId = null;
+const myPrivateKeysById = new Map();        // keyId -> CryptoKey
+const myPrivateKeyStringsById = new Map(); // keyId -> serialized JWK string
+const convSharedKeysCache = new Map();     // convId -> Map<`${myKeyId}:${peerKeyId}`, CryptoKey>
+let activeAuthSessionSeq = 0;
 
-// ── E2EE PIN UI CONTROLLER ──
+let currentVaultContext = {
+  userDbData: null,
+  vaultData: null,
+  serverVerified: false,
+  pendingResolve: null,
+  mode: "unlock",            // "unlock" | "new-account" | "verified-reset" | "post-reset-setup"
+  unlockedPrivKeyStr: null,
+  unlockedKeyId: null,
+  generatedRecoveryKey: null,
+  recoveryKeyMode: "setup",  // "setup" | "settings-create" | "settings-rotate"
+  recoverySettingsPin: null,
+  wrongAttempts: 0,
+  cooldownUntil: 0,
+  cooldownTimer: null
+};
+
+// ── IN-APP PIN MODAL CONTROLLER (HARDENED FOR SETTINGS FLOWS) ──
 let pinResolve = null;
+let pinModalOptions = {};
+let pinModalBusy = false;
 
-window.askPin = (title, desc) => {
+window.askPin = (title, desc, options = {}) => {
   return new Promise((resolve) => {
     const modal = document.getElementById("pin-modal");
     document.getElementById("pin-title").textContent = title;
     document.getElementById("pin-desc").textContent = desc;
     const inp = document.getElementById("pin-input");
-    inp.value = ""; // Clear old input
+    const errEl = document.getElementById("pin-modal-err");
+    const submitBtn = document.getElementById("pin-submit");
+    const cancelBtn = document.getElementById("pin-cancel");
+
+    inp.value = "";
+    inp.disabled = false;
+    if (submitBtn) submitBtn.disabled = false;
+    if (cancelBtn) cancelBtn.disabled = false;
+    if (errEl) {
+      errEl.textContent = "";
+      errEl.classList.add("hidden");
+    }
+
+    pinModalOptions = {
+      minLength: options.minLength ?? 6,
+      maxLength: options.maxLength ?? 6,
+      verifyFn: typeof options.verifyFn === "function" ? options.verifyFn : null
+    };
+    inp.maxLength = pinModalOptions.maxLength;
+
     modal.classList.remove("hidden");
-    // Ensure splash screen doesn't block it
     const splash = document.getElementById("splash-screen");
-    if(splash) splash.style.zIndex = "999"; 
+    if (splash) splash.style.zIndex = "999";
     setTimeout(() => inp.focus(), 100);
 
     pinResolve = resolve;
   });
 };
 
-document.getElementById("pin-submit")?.addEventListener("click", () => {
-  const val = document.getElementById("pin-input").value;
+function setPinModalBusy(busy) {
+  pinModalBusy = busy;
+  const inp = document.getElementById("pin-input");
+  const submitBtn = document.getElementById("pin-submit");
+  const cancelBtn = document.getElementById("pin-cancel");
+  if (inp) inp.disabled = busy;
+  if (submitBtn) submitBtn.disabled = busy;
+  if (cancelBtn) cancelBtn.disabled = busy;
+}
+
+function showPinModalError(msg) {
+  const errEl = document.getElementById("pin-modal-err");
+  if (!errEl) return;
+  errEl.textContent = msg;
+  errEl.classList.remove("hidden");
+}
+
+document.getElementById("pin-submit")?.addEventListener("click", async () => {
+  if (pinModalBusy || !pinResolve) return;
+  const inp = document.getElementById("pin-input");
+  const val = (inp?.value || "").trim();
+  const minLen = pinModalOptions.minLength || 6;
+
+  if (!val || !/^\d+$/.test(val) || val.length < minLen) {
+    showPinModalError(`Enter a valid ${minLen === 6 ? "6-digit" : `${minLen}-to-6 digit`} numeric PIN.`);
+    inp?.focus();
+    return;
+  }
+
+  if (pinModalOptions.verifyFn) {
+    setPinModalBusy(true);
+    try {
+      const result = await pinModalOptions.verifyFn(val);
+      const resolver = pinResolve;
+      pinResolve = null;
+      document.getElementById("pin-modal").classList.add("hidden");
+      setPinModalBusy(false);
+      resolver(result);
+    } catch (err) {
+      setPinModalBusy(false);
+      showPinModalError(err?.message || "Incorrect PIN. Please try again.");
+      if (inp) {
+        inp.value = "";
+        inp.focus();
+      }
+    }
+    return;
+  }
+
+  const resolver = pinResolve;
+  pinResolve = null;
   document.getElementById("pin-modal").classList.add("hidden");
-  if (pinResolve) pinResolve(val);
+  resolver(val);
 });
 
 document.getElementById("pin-cancel")?.addEventListener("click", () => {
+  if (pinModalBusy) return;
+  const resolver = pinResolve;
+  pinResolve = null;
   document.getElementById("pin-modal").classList.add("hidden");
-  if (pinResolve) pinResolve(null);
+  if (resolver) resolver(null);
 });
 
-// Submit when pressing Enter
 document.getElementById("pin-input")?.addEventListener("keydown", (e) => {
-  if (e.key === "Enter") document.getElementById("pin-submit").click();
+  if (e.key === "Enter") {
+    e.preventDefault();
+    document.getElementById("pin-submit")?.click();
+  }
 });
 
-// ── PIN-BASED KEY VAULT (Like WhatsApp) ──
-async function deriveKeyFromPIN(pin) {
-  const enc = new TextEncoder();
-  const keyMaterial = await window.crypto.subtle.importKey(
-    "raw", enc.encode(pin), { name: "PBKDF2" }, false, ["deriveBits", "deriveKey"]
-  );
-  // We use the user's UID as a "salt" to make the hash mathematically unique to them
-  const salt = enc.encode(currentUser.uid + "chatwave_secure_salt");
-  return window.crypto.subtle.deriveKey(
-    { name: "PBKDF2", salt: salt, iterations: 100000, hash: "SHA-256" },
-    keyMaterial, { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]
-  );
-}
-
-async function loadMyPrivateKey(userDbData) {
-  const stored = localStorage.getItem(`privKey_${currentUser.uid}`);
-  const unlockBtn = document.getElementById("unlock-chats-btn");
-  if (unlockBtn) unlockBtn.classList.add("hidden"); // Hide by default
-  
-  if (stored) {
-    // 1. PERFECT SCENARIO: Key is on device.
-    myPrivateKey = await window.crypto.subtle.importKey(
-      "jwk", JSON.parse(stored), { name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]
-    );
-    return null; 
-  } 
-  
-  if (userDbData && userDbData.encryptedPrivKey) {
-    // 2. NEW DEVICE DETECTED: Ask for PIN using custom UI
-    let success = false;
-    while (!success) {
-      const pin = await askPin("New Device Detected", "Enter your 6-digit PIN to restore your encrypted messages.");
-      
-      if (!pin) {
-        // User clicked cancel! Show the button in the profile so they can try later.
-        toast("Messages remain locked. Go to Profile to unlock.", "info");
-        if (unlockBtn) unlockBtn.classList.remove("hidden");
-        return null;
-      }
-      
-      try {
-        const wrappingKey = await deriveKeyFromPIN(pin);
-        const decryptedStr = await decryptText(userDbData.encryptedPrivKey, wrappingKey);
-        if (decryptedStr.includes("🔒 [Encrypted Message]")) throw new Error("Wrong PIN");
-        
-        myPrivateKey = await window.crypto.subtle.importKey(
-          "jwk", JSON.parse(decryptedStr), { name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]
-        );
-        localStorage.setItem(`privKey_${currentUser.uid}`, decryptedStr);
-        toast("Keys restored! Unencrypting...", "ok");
-        success = true;
-        setTimeout(() => window.location.reload(), 1000); // Reload to unencrypt
-      } catch (err) {
-        toast("Incorrect PIN. Please try again.", "err");
-      }
-    }
-    return null;
-  } 
-  
-  // 3. BRAND NEW ACCOUNT: Create PIN using custom UI
-  let newPin = await askPin("Welcome to ChatWave Ultra!", "Create a 6-digit PIN to backup your encrypted chats. Don't forget it!");
-
-  const keyPair = await window.crypto.subtle.generateKey(
-    { name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]
-  );
-  
-  const pubKeyJwk = await window.crypto.subtle.exportKey("jwk", keyPair.publicKey);
-  const privKeyJwk = await window.crypto.subtle.exportKey("jwk", keyPair.privateKey);
-  const privKeyStr = JSON.stringify(privKeyJwk);
-  
-  localStorage.setItem(`privKey_${currentUser.uid}`, privKeyStr);
-  myPrivateKey = keyPair.privateKey;
-
-  const result = { pubKeyJwk };
-
-  // 👈 THE FIX: Only encrypt and upload if they actually provided a PIN
-  if (newPin && newPin.length >= 4) {
-    const wrappingKey = await deriveKeyFromPIN(newPin);
-    result.encryptedPrivKey = await encryptText(privKeyStr, wrappingKey);
-  } else {
-    toast("E2EE Cloud Backup skipped. You can enable it in your Profile later.", "info");
-  }
-
-  return result; 
-}
-
-async function deriveSharedKey(peerPubKeyJwk) {
-  if (!myPrivateKey || !peerPubKeyJwk) return null;
-  const peerPubKey = await window.crypto.subtle.importKey(
-    "jwk", peerPubKeyJwk, { name: "ECDH", namedCurve: "P-256" }, true, []
-  );
-  return await window.crypto.subtle.deriveKey(
-    { name: "ECDH", public: peerPubKey }, myPrivateKey,
-    { name: "AES-GCM", length: 256 }, true, ["encrypt", "decrypt"]
-  );
-}
-
+// ── CRYPTOGRAPHIC PRIMITIVES & CROCKFORD BASE32 ──
 function uint8ToBase64(bytes) {
   let binary = "";
   const len = bytes.byteLength;
@@ -348,81 +353,1372 @@ function base64ToUint8(base64) {
   return bytes;
 }
 
+function derivePublicJwkFromPrivateJwk(privJwk) {
+  if (!privJwk) return null;
+  return {
+    kty: privJwk.kty || "EC",
+    crv: privJwk.crv || "P-256",
+    x: privJwk.x,
+    y: privJwk.y,
+    ext: true
+  };
+}
+
+async function computeKeyId(pubKeyJwk) {
+  if (!pubKeyJwk || !pubKeyJwk.x || !pubKeyJwk.y) return null;
+  const canonical = JSON.stringify({
+    crv: pubKeyJwk.crv || "P-256",
+    kty: pubKeyJwk.kty || "EC",
+    x: pubKeyJwk.x,
+    y: pubKeyJwk.y
+  });
+  const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical));
+  const bytes = new Uint8Array(digest).slice(0, 8);
+  return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+}
+
+function generateCrockfordRecoveryKey() {
+  const bytes = window.crypto.getRandomValues(new Uint8Array(16)); // 128-bit entropy
+  let bits = 0;
+  let value = 0;
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    value = (value << 8) | bytes[i];
+    bits += 8;
+    while (bits >= 5) {
+      out += CROCKFORD_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += CROCKFORD_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  // 26 characters -> grouped as CW-XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX
+  return `CW-${out.slice(0, 5)}-${out.slice(5, 10)}-${out.slice(10, 15)}-${out.slice(15, 20)}-${out.slice(20)}`;
+}
+
+function normalizeCrockfordRecoveryKey(raw) {
+  const cleaned = String(raw || "")
+    .trim()
+    .toUpperCase()
+    .replace(/^CW[-_\s]*/i, "")
+    .replace(/[\s-]+/g, "")
+    .replace(/[IL]/g, "1")
+    .replace(/O/g, "0");
+  return cleaned;
+}
+
+function isValidCrockfordRecoveryKey(norm) {
+  return typeof norm === "string" && /^[0-9A-HJKMNP-TV-Z]{20,32}$/.test(norm);
+}
+
+async function deriveWrappingKey(secretStr, saltBytes, iterations = VAULT_KDF_ITERATIONS) {
+  const enc = new TextEncoder();
+  const keyMaterial = await window.crypto.subtle.importKey(
+    "raw", enc.encode(secretStr), { name: "PBKDF2" }, false, ["deriveKey"]
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt: saltBytes, iterations, hash: "SHA-256" },
+    keyMaterial,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function wrapSecretV2(plaintextStr, secretStr) {
+  const salt = window.crypto.getRandomValues(new Uint8Array(16));
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const wrappingKey = await deriveWrappingKey(secretStr, salt, VAULT_KDF_ITERATIONS);
+  const cipherBuffer = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    wrappingKey,
+    new TextEncoder().encode(plaintextStr)
+  );
+  return {
+    v: 2,
+    alg: "AES-GCM",
+    kdf: "PBKDF2-SHA256",
+    iterations: VAULT_KDF_ITERATIONS,
+    salt: uint8ToBase64(salt),
+    iv: uint8ToBase64(iv),
+    ct: uint8ToBase64(new Uint8Array(cipherBuffer))
+  };
+}
+
+async function unwrapSecretEnvelope(envelope, secretStr, uid) {
+  if (!envelope || !secretStr) throw new Error("Missing vault payload");
+
+  // Version 2 structured envelope (unique salt, IV, stored iterations)
+  if (typeof envelope === "object" && envelope.v === 2) {
+    const salt = base64ToUint8(envelope.salt);
+    const iv = base64ToUint8(envelope.iv);
+    const ct = base64ToUint8(envelope.ct);
+    const iterations = Number(envelope.iterations) || VAULT_KDF_ITERATIONS;
+    const wrappingKey = await deriveWrappingKey(secretStr, salt, iterations);
+    const plainBuffer = await window.crypto.subtle.decrypt(
+      { name: "AES-GCM", iv },
+      wrappingKey,
+      ct
+    );
+    return new TextDecoder().decode(plainBuffer);
+  }
+
+  // Legacy Version 1 string payload (UID-derived static salt, 100k iterations)
+  const legacyCipher = typeof envelope === "string" ? envelope : envelope.ct;
+  if (!legacyCipher || typeof legacyCipher !== "string") {
+    throw new Error("Unsupported vault format");
+  }
+  const enc = new TextEncoder();
+  const legacySalt = enc.encode(uid + "chatwave_secure_salt");
+  const wrappingKey = await deriveWrappingKey(secretStr, legacySalt, LEGACY_KDF_ITERATIONS);
+  const combined = base64ToUint8(legacyCipher);
+  if (combined.length < 13) throw new Error("Invalid legacy payload");
+  const iv = combined.slice(0, 12);
+  const data = combined.slice(12);
+  const plainBuffer = await window.crypto.subtle.decrypt(
+    { name: "AES-GCM", iv },
+    wrappingKey,
+    data
+  );
+  return new TextDecoder().decode(plainBuffer);
+}
+
+// ── MESSAGE FIELD ENCRYPTION / DECRYPTION ──
 async function encryptText(text, sharedKey) {
   if (!text || !sharedKey) return text;
   const iv = window.crypto.getRandomValues(new Uint8Array(12));
   const encodedText = new TextEncoder().encode(text);
-  const cipherBuffer = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv: iv }, sharedKey, encodedText);
-  // Combine IV and Ciphertext into one Base64 string for easy Firebase storage
+  const cipherBuffer = await window.crypto.subtle.encrypt({ name: "AES-GCM", iv }, sharedKey, encodedText);
   const combined = new Uint8Array(iv.length + cipherBuffer.byteLength);
   combined.set(iv, 0);
   combined.set(new Uint8Array(cipherBuffer), iv.length);
   return uint8ToBase64(combined);
 }
 
-async function decryptText(base64Cipher, sharedKey) {
-  if (!base64Cipher || !sharedKey) return base64Cipher;
+async function tryDecryptText(base64Cipher, sharedKey) {
+  if (!base64Cipher || !sharedKey || typeof base64Cipher !== "string") return { ok: false, text: base64Cipher };
   try {
     const combined = base64ToUint8(base64Cipher);
-    if (combined.length < 13) return base64Cipher;
+    if (combined.length < 13) return { ok: false, text: base64Cipher };
     const iv = combined.slice(0, 12);
     const data = combined.slice(12);
-    const decryptedBuffer = await window.crypto.subtle.decrypt({ name: "AES-GCM", iv: iv }, sharedKey, data);
-    return new TextDecoder().decode(decryptedBuffer);
-  } catch (err) {
-    return "🔒 [Encrypted Message]"; // Failsafe if keys don't match
+    const decryptedBuffer = await window.crypto.subtle.decrypt({ name: "AES-GCM", iv }, sharedKey, data);
+    return { ok: true, text: new TextDecoder().decode(decryptedBuffer) };
+  } catch {
+    return { ok: false, text: "🔒 [Encrypted Message]" };
   }
 }
 
-// ── CHANGE PIN & FORCE UNLOCK ──
-window.changeE2EEPin = async () => {
-  closeModal("profile-modal");
-  const userSnap = await getDoc(doc(db, "users", currentUser.uid));
-  const dbData = userSnap.exists() ? userSnap.data() : null;
+async function decryptText(base64Cipher, sharedKey) {
+  if (!base64Cipher || !sharedKey) return base64Cipher;
+  const res = await tryDecryptText(base64Cipher, sharedKey);
+  return res.ok ? res.text : "🔒 [Encrypted Message]";
+}
 
-  const hasBackup = dbData && dbData.encryptedPrivKey;
-  let decryptedStr;
+async function encryptFieldWithIv(text, sharedKey) {
+  if (!text || !sharedKey) return { ct: text || "", iv: "" };
+  const iv = window.crypto.getRandomValues(new Uint8Array(12));
+  const cipherBuffer = await window.crypto.subtle.encrypt(
+    { name: "AES-GCM", iv },
+    sharedKey,
+    new TextEncoder().encode(text)
+  );
+  return {
+    ct: uint8ToBase64(new Uint8Array(cipherBuffer)),
+    iv: uint8ToBase64(iv)
+  };
+}
 
-  if (hasBackup) {
-    // Step 1: Verify current PIN because a backup exists
-    const oldPin = await askPin("Change PIN (Step 1 of 2)", "Enter your CURRENT 6-digit PIN.");
-    if (!oldPin) return;
+async function tryDecryptFieldWithIv(ctB64, ivB64, sharedKey) {
+  if (!ctB64 || !sharedKey) return { ok: false, text: "" };
+  if (!ivB64) return tryDecryptText(ctB64, sharedKey);
+  try {
+    const iv = base64ToUint8(ivB64);
+    const data = base64ToUint8(ctB64);
+    if (iv.length !== 12 || data.length === 0) return { ok: false, text: "" };
+    const plainBuffer = await window.crypto.subtle.decrypt({ name: "AES-GCM", iv }, sharedKey, data);
+    return { ok: true, text: new TextDecoder().decode(plainBuffer) };
+  } catch {
+    return { ok: false, text: "" };
+  }
+}
 
-    try {
-      const oldWrappingKey = await deriveKeyFromPIN(oldPin);
-      decryptedStr = await decryptText(dbData.encryptedPrivKey, oldWrappingKey);
-      if (decryptedStr.includes("🔒 [Encrypted Message]")) throw new Error("Wrong PIN");
-    } catch (err) {
-      return toast("Incorrect current PIN. Action cancelled.", "err");
-    }
-  } else {
-    // NO BACKUP EXISTS YET: Grab the raw key directly from their browser storage
-    decryptedStr = localStorage.getItem(`privKey_${currentUser.uid}`);
-    if (!decryptedStr) return toast("Error: Private key missing from this device.", "err");
+// ── PER-CONVERSATION KEY CACHE (`convSharedKeysCache`) ──
+async function importPrivateKeyFromString(privKeyStr) {
+  const jwk = JSON.parse(privKeyStr);
+  const cryptoKey = await window.crypto.subtle.importKey(
+    "jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]
+  );
+  const pubJwk = derivePublicJwkFromPrivateJwk(jwk);
+  const keyId = await computeKeyId(pubJwk);
+  return { cryptoKey, jwk, pubJwk, keyId };
+}
+
+function getConvKeyMap(convId) {
+  if (!convId) return null;
+  let m = convSharedKeysCache.get(convId);
+  if (!m) {
+    m = new Map();
+    convSharedKeysCache.set(convId, m);
+  }
+  return m;
+}
+
+async function deriveSharedKeyFromPair(privCryptoKey, peerPubKeyJwk) {
+  if (!privCryptoKey || !peerPubKeyJwk) return null;
+  const peerPubKey = await window.crypto.subtle.importKey(
+    "jwk", peerPubKeyJwk, { name: "ECDH", namedCurve: "P-256" }, true, []
+  );
+  return window.crypto.subtle.deriveKey(
+    { name: "ECDH", public: peerPubKey },
+    privCryptoKey,
+    { name: "AES-GCM", length: 256 },
+    true,
+    ["encrypt", "decrypt"]
+  );
+}
+
+async function getOrDeriveSharedKey(convId, localKeyId, peerKeyId, peerPubKeyJwk) {
+  const privKey = myPrivateKeysById.get(localKeyId) || (localKeyId === myKeyId ? myPrivateKey : null);
+  if (!privKey || !peerPubKeyJwk) return null;
+
+  const resolvedPeerKeyId = peerKeyId || (await computeKeyId(peerPubKeyJwk)) || "legacy";
+  const resolvedLocalKeyId = localKeyId || myKeyId || "local";
+  const cacheKey = `${resolvedLocalKeyId}:${resolvedPeerKeyId}`;
+
+  const convMap = getConvKeyMap(convId);
+  if (convMap?.has(cacheKey)) {
+    return convMap.get(cacheKey);
   }
 
-  // Step 2: Enter new PIN
-  const promptTitle = hasBackup ? "Change PIN (Step 2 of 2)" : "Setup E2EE Backup";
-  const newPin = await askPin(promptTitle, "Create a new 6-digit PIN to secure your backup.");
-  if (!newPin || newPin.length < 4) return toast("Invalid PIN. Cancelled.", "err");
+  try {
+    const derived = await deriveSharedKeyFromPair(privKey, peerPubKeyJwk);
+    if (derived && convMap) {
+      convMap.set(cacheKey, derived);
+    }
+    return derived;
+  } catch (err) {
+    console.warn("Failed to derive shared key:", err);
+    return null;
+  }
+}
 
-  // Step 3: Encrypt and save to the Cloud Vault
-  const newWrappingKey = await deriveKeyFromPIN(newPin);
-  const newEncryptedPrivKey = await encryptText(decryptedStr, newWrappingKey);
+async function getActiveConvSharedKeyInfo(convId, peerData) {
+  if (!myPrivateKey || !myKeyId || !peerData?.publicKey) return null;
+  const peerKeyId = peerData.publicKeyId || (await computeKeyId(peerData.publicKey));
+  const sharedKey = await getOrDeriveSharedKey(convId, myKeyId, peerKeyId, peerData.publicKey);
+  if (!sharedKey) return null;
+  return { sharedKey, myKeyId, peerKeyId };
+}
 
-  await updateDoc(doc(db, "users", currentUser.uid), { encryptedPrivKey: newEncryptedPrivKey });
-  
-  // Dynamically update the button text in the UI to reflect the new state
-  document.querySelector(`button[onclick="changeE2EEPin()"]`).textContent = "Change Security PIN";
-  toast(hasBackup ? "E2EE PIN changed successfully! ✓" : "E2EE Backup enabled! ✓", "ok");
+async function findPeerPubKeyById(peerData, targetKeyId) {
+  if (!peerData || !targetKeyId) return null;
+  if (peerData.publicKey) {
+    const activeId = peerData.publicKeyId || (await computeKeyId(peerData.publicKey));
+    if (activeId === targetKeyId) return peerData.publicKey;
+  }
+  if (peerData.publicKeyHistory && typeof peerData.publicKeyHistory === "object") {
+    if (peerData.publicKeyHistory[targetKeyId]) return peerData.publicKeyHistory[targetKeyId];
+    for (const jwk of Object.values(peerData.publicKeyHistory)) {
+      if ((await computeKeyId(jwk)) === targetKeyId) return jwk;
+    }
+  }
+  return null;
+}
+
+async function getCandidateDecryptKeys(convId, keyMeta, peerData, isSenderMe) {
+  if (!myPrivateKey || !peerData) return [];
+  const candidates = [];
+  const seenCacheKeys = new Set();
+
+  const addCandidate = async (localId, peerIdKey, peerJwk) => {
+    if (!localId || !peerJwk) return;
+    const priv = myPrivateKeysById.get(localId);
+    if (!priv) return;
+    const resolvedPeerId = peerIdKey || (await computeKeyId(peerJwk)) || "legacy";
+    const tag = `${localId}:${resolvedPeerId}`;
+    if (seenCacheKeys.has(tag)) return;
+    seenCacheKeys.add(tag);
+    const sk = await getOrDeriveSharedKey(convId, localId, resolvedPeerId, peerJwk);
+    if (sk) candidates.push(sk);
+  };
+
+  // 1. Exact key-ID tag lookup (when senderKeyId & recipientKeyId are present)
+  if (keyMeta?.senderKeyId && keyMeta?.recipientKeyId) {
+    const desiredLocalId = isSenderMe ? keyMeta.senderKeyId : keyMeta.recipientKeyId;
+    const desiredPeerId = isSenderMe ? keyMeta.recipientKeyId : keyMeta.senderKeyId;
+    if (myPrivateKeysById.has(desiredLocalId)) {
+      const peerJwk = await findPeerPubKeyById(peerData, desiredPeerId);
+      if (peerJwk) {
+        await addCandidate(desiredLocalId, desiredPeerId, peerJwk);
+      }
+    }
+  }
+
+  // 2. Active keypair candidate
+  if (myKeyId && peerData.publicKey) {
+    const activePeerId = peerData.publicKeyId || (await computeKeyId(peerData.publicKey));
+    await addCandidate(myKeyId, activePeerId, peerData.publicKey);
+  }
+
+  // 3. Fallback across peerData.publicKeyHistory and any locally cached historical private keys
+  const peerKeyEntries = [];
+  if (peerData.publicKey) {
+    peerKeyEntries.push([peerData.publicKeyId || (await computeKeyId(peerData.publicKey)), peerData.publicKey]);
+  }
+  if (peerData.publicKeyHistory && typeof peerData.publicKeyHistory === "object") {
+    for (const [histId, histJwk] of Object.entries(peerData.publicKeyHistory)) {
+      if (histJwk) peerKeyEntries.push([histId, histJwk]);
+    }
+  }
+
+  for (const localId of myPrivateKeysById.keys()) {
+    for (const [pKeyId, pJwk] of peerKeyEntries) {
+      await addCandidate(localId, pKeyId, pJwk);
+    }
+  }
+
+  return candidates;
+}
+
+async function tryDecryptWithCandidates(candidates, decryptFn) {
+  for (const key of candidates) {
+    try {
+      const res = await decryptFn(key);
+      if (res && res.ok) {
+        return { ok: true, key, value: res.text !== undefined ? res.text : res.value };
+      }
+    } catch {
+      // Try next candidate key
+    }
+  }
+  return { ok: false, key: null, value: null };
+}
+
+// ── LOCAL STORAGE KEY CACHE & MIGRATION HELPERS ──
+async function loadLocalPrivateKeysForUser(uid) {
+  myPrivateKeysById.clear();
+  myPrivateKeyStringsById.clear();
+  myPrivateKey = null;
+  myKeyId = null;
+
+  try {
+    const histRaw = localStorage.getItem(`privKeysHistory_${uid}`);
+    if (histRaw) {
+      const parsedHist = JSON.parse(histRaw);
+      if (parsedHist && typeof parsedHist === "object") {
+        for (const [kId, privStr] of Object.entries(parsedHist)) {
+          if (typeof privStr === "string") {
+            try {
+              const imp = await importPrivateKeyFromString(privStr);
+              const resolvedId = imp.keyId || kId;
+              myPrivateKeysById.set(resolvedId, imp.cryptoKey);
+              myPrivateKeyStringsById.set(resolvedId, privStr);
+            } catch {}
+          }
+        }
+      }
+    }
+  } catch {}
+
+  try {
+    const activeStr = localStorage.getItem(`privKey_${uid}`);
+    if (activeStr) {
+      const imp = await importPrivateKeyFromString(activeStr);
+      myPrivateKey = imp.cryptoKey;
+      myKeyId = imp.keyId;
+      if (imp.keyId) {
+        myPrivateKeysById.set(imp.keyId, imp.cryptoKey);
+        myPrivateKeyStringsById.set(imp.keyId, activeStr);
+      }
+      return { privKeyStr: activeStr, ...imp };
+    }
+  } catch (err) {
+    console.warn("Corrupted local private key ignored:", err);
+  }
+  return null;
+}
+
+function persistLocalPrivateKey(uid, privKeyStr, keyId, archiveExisting = false) {
+  if (archiveExisting && myKeyId && myKeyId !== keyId && myPrivateKeyStringsById.has(myKeyId)) {
+    try {
+      const existingHist = JSON.parse(localStorage.getItem(`privKeysHistory_${uid}`) || "{}");
+      existingHist[myKeyId] = myPrivateKeyStringsById.get(myKeyId);
+      localStorage.setItem(`privKeysHistory_${uid}`, JSON.stringify(existingHist));
+    } catch {}
+  }
+  localStorage.setItem(`privKey_${uid}`, privKeyStr);
+}
+
+async function migrateLegacyEncryptedPrivKeyToVault(uid, legacyBlob, activeKeyId) {
+  if (!uid || !legacyBlob) return;
+  try {
+    await setDoc(doc(db, "users", uid, "private", "vault"), {
+      v: 1,
+      legacyEncryptedPrivKey: legacyBlob,
+      activeKeyId: activeKeyId || "",
+      migratedAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+
+    await updateDoc(doc(db, "users", uid), {
+      encryptedPrivKey: deleteField()
+    });
+  } catch (err) {
+    console.warn("[Vault] Legacy vault migration deferred:", err?.message || err);
+  }
+}
+
+async function fetchUserAndVaultState(uid) {
+  let userSnap = null;
+  let vaultSnap = null;
+  let serverVerified = false;
+
+  try {
+    [userSnap, vaultSnap] = await Promise.all([
+      getDocFromServer(doc(db, "users", uid)),
+      getDocFromServer(doc(db, "users", uid, "private", "vault"))
+    ]);
+    serverVerified = Boolean(userSnap && !userSnap.metadata.fromCache);
+  } catch (err) {
+    console.warn("[Vault] Server read unavailable, checking local cache:", err?.message || err);
+    try {
+      [userSnap, vaultSnap] = await Promise.all([
+        getDoc(doc(db, "users", uid)),
+        getDoc(doc(db, "users", uid, "private", "vault"))
+      ]);
+    } catch {}
+  }
+
+  return {
+    userDbData: userSnap?.exists() ? userSnap.data() : null,
+    vaultData: vaultSnap?.exists() ? vaultSnap.data() : null,
+    serverVerified
+  };
+}
+
+function updatePrivacySettingsUI() {
+  const badge = document.getElementById("recovery-key-status-badge");
+  const desc = document.getElementById("recovery-key-status-desc");
+  const recBtnLabel = document.getElementById("btn-manage-recovery-key-label");
+  const changePinLabel = document.getElementById("btn-change-pin-label");
+
+  const vault = currentVaultContext.vaultData;
+  const userDb = currentVaultContext.userDbData;
+  const hasPinBackup = Boolean(vault?.encryptedPrivKey || vault?.legacyEncryptedPrivKey || userDb?.encryptedPrivKey);
+  const hasRecovery = Boolean(vault?.recoveryEncryptedPrivKey);
+
+  if (changePinLabel) {
+    changePinLabel.textContent = hasPinBackup ? "Change Security PIN" : "Create Security PIN";
+  }
+
+  if (badge) {
+    badge.className = hasRecovery ? "badge-tertiary" : "badge-warn";
+    badge.textContent = hasRecovery ? "Configured ✓" : "Not Set Up";
+  }
+  if (desc) {
+    desc.textContent = hasRecovery
+      ? "Your 26-character Recovery Key is active. Generating a new one will immediately invalidate the previous Recovery Key."
+      : "Create a 26-character Recovery Key so you can restore all chats even if you forget your 6-digit PIN.";
+  }
+  if (recBtnLabel) {
+    recBtnLabel.textContent = hasRecovery ? "Rotate Recovery Key" : "Create Recovery Key";
+  }
+}
+
+// ── FULL-SCREEN KEY VAULT LOCK SCREEN CONTROLLER ──
+function setVaultFormBusy(formBtnId, busy) {
+  const btn = document.getElementById(formBtnId);
+  if (!btn) return;
+  btn.disabled = busy;
+  btn.querySelector(".bt")?.classList.toggle("hidden", busy);
+  btn.querySelector(".bl")?.classList.toggle("hidden", !busy);
+}
+
+function setVaultError(elId, msg) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (msg) {
+    el.textContent = msg;
+    el.classList.remove("hidden");
+  } else {
+    el.textContent = "";
+    el.classList.add("hidden");
+  }
+}
+
+function hideAllVaultViews() {
+  ["pin", "setup", "recovery-display", "recovery-unlock", "reset", "offline"].forEach(v => {
+    document.getElementById(`vault-view-${v}`)?.classList.add("hidden");
+  });
+}
+
+function updateVaultRecoveryAvailability() {
+  const vault = currentVaultContext.vaultData;
+  const hasRecovery = Boolean(vault?.recoveryEncryptedPrivKey);
+  const availBox = document.getElementById("vault-recovery-available-box");
+  const missingBox = document.getElementById("vault-recovery-missing-box");
+  const linkBtn = document.getElementById("vault-btn-use-recovery");
+
+  if (availBox) availBox.classList.toggle("hidden", !hasRecovery);
+  if (missingBox) missingBox.classList.toggle("hidden", hasRecovery);
+  if (linkBtn) {
+    linkBtn.textContent = hasRecovery ? "Forgot PIN? Use Recovery Key" : "No Recovery Key Saved";
+  }
+}
+
+function configureVerifiedResetUI() {
+  const providers = (currentUser?.providerData || []).map(p => p.providerId);
+  const hasPasswordProvider = providers.includes("password");
+  const hasGoogleProvider = providers.includes("google.com");
+
+  const pwSec = document.getElementById("vault-reset-password-section");
+  const googleSec = document.getElementById("vault-reset-google-section");
+  const pwInput = document.getElementById("vault-reset-password");
+  const submitLabel = document.getElementById("vault-reset-submit-label");
+
+  if (pwSec) pwSec.classList.toggle("hidden", !hasPasswordProvider);
+  if (googleSec) googleSec.classList.toggle("hidden", hasPasswordProvider || !hasGoogleProvider);
+  if (pwInput) {
+    pwInput.value = "";
+    pwInput.required = hasPasswordProvider;
+  }
+  if (submitLabel) {
+    submitLabel.textContent = (!hasPasswordProvider && hasGoogleProvider)
+      ? "Verify with Google & Reset Keys"
+      : "Verify Password & Reset Keys";
+  }
+  setVaultError("vault-reset-err", "");
+}
+
+window.showVaultView = (viewName) => {
+  hideAllVaultViews();
+  const titleEl = document.getElementById("vault-lock-title");
+  const descEl = document.getElementById("vault-lock-desc");
+  const iconEl = document.getElementById("vault-shield-icon");
+
+  ["vault-pin-err", "vault-setup-err", "vault-recovery-display-err", "vault-recovery-unlock-err", "vault-reset-err"].forEach(id => setVaultError(id, ""));
+
+  if (viewName === "pin") {
+    if (iconEl) iconEl.textContent = "lock";
+    if (titleEl) titleEl.textContent = "Encrypted Vault Locked";
+    if (descEl) descEl.textContent = "Enter your security PIN to restore your encrypted messages.";
+    const pinInp = document.getElementById("vault-pin-input");
+    if (pinInp) {
+      pinInp.value = "";
+      setTimeout(() => pinInp.focus(), 80);
+    }
+    updateVaultRecoveryAvailability();
+  } else if (viewName === "setup") {
+    if (iconEl) iconEl.textContent = "enhanced_encryption";
+    const isReset = currentVaultContext.mode === "verified-reset" || currentVaultContext.mode === "post-reset-setup";
+    const isRecoveredPinReset = currentVaultContext.mode === "recovery-pin-reset";
+    if (titleEl) {
+      titleEl.textContent = isRecoveredPinReset
+        ? "Create New Security PIN"
+        : (isReset ? "Set New Encryption PIN" : "Secure Your Encrypted Chats");
+    }
+    if (descEl) {
+      descEl.textContent = isRecoveredPinReset
+        ? "Keys restored! Set a new 6-digit PIN for your account."
+        : "Create a 6-digit PIN to encrypt your private key backup.";
+    }
+    const s1 = document.getElementById("vault-setup-pin");
+    const s2 = document.getElementById("vault-setup-pin-confirm");
+    if (s1) s1.value = "";
+    if (s2) s2.value = "";
+    if (s1) setTimeout(() => s1.focus(), 80);
+  } else if (viewName === "recovery-display") {
+    if (iconEl) iconEl.textContent = "vpn_key";
+    const isSettingsMode = currentVaultContext.recoveryKeyMode !== "setup";
+    if (titleEl) {
+      titleEl.textContent = currentVaultContext.recoveryKeyMode === "settings-rotate"
+        ? "New Recovery Key Generated"
+        : "Backup Recovery Key";
+    }
+    if (descEl) {
+      descEl.textContent = isSettingsMode
+        ? "Save this Recovery Key before finishing. Any previous Recovery Key will no longer unlock your vault."
+        : "Optional extra safeguard in case you ever forget your 6-digit PIN.";
+    }
+    const hintEl = document.getElementById("vault-recovery-display-hint");
+    if (hintEl) {
+      hintEl.textContent = currentVaultContext.recoveryKeyMode === "settings-rotate"
+        ? "Copy or download this new 26-character Recovery Key now. Once saved, your old Recovery Key immediately stops working."
+        : "Save this 26-character Recovery Key somewhere safe. If you ever forget your PIN, this key restores 100% of your past chats.";
+    }
+    const skipBtn = document.getElementById("vault-btn-recovery-skip");
+    if (skipBtn) skipBtn.classList.toggle("hidden", isSettingsMode);
+    const cancelRecBtn = document.getElementById("vault-btn-recovery-cancel");
+    if (cancelRecBtn) cancelRecBtn.classList.toggle("hidden", !isSettingsMode);
+    const codeBox = document.getElementById("vault-recovery-code-box");
+    if (codeBox) codeBox.textContent = currentVaultContext.generatedRecoveryKey || "";
+  } else if (viewName === "recovery-unlock") {
+    if (iconEl) iconEl.textContent = "vpn_key";
+    if (titleEl) titleEl.textContent = "Recover With Recovery Key";
+    if (descEl) descEl.textContent = "Restore your encrypted chat history using your 26-character Recovery Key.";
+    updateVaultRecoveryAvailability();
+    const recInp = document.getElementById("vault-recovery-input");
+    if (recInp) {
+      recInp.value = "";
+      setTimeout(() => recInp.focus(), 80);
+    }
+  } else if (viewName === "reset") {
+    if (iconEl) iconEl.textContent = "gpp_maybe";
+    if (titleEl) titleEl.textContent = "Reset Encryption Keys";
+    if (descEl) descEl.textContent = "Verify your identity to start with new encryption keys in your existing chats.";
+    configureVerifiedResetUI();
+  } else if (viewName === "offline") {
+    if (iconEl) iconEl.textContent = "cloud_off";
+    if (titleEl) titleEl.textContent = "Connection Required";
+    if (descEl) descEl.textContent = "Reconnect to verify your cloud encryption vault.";
+  }
+
+  document.getElementById(`vault-view-${viewName}`)?.classList.remove("hidden");
+};
+
+function openVaultLockScreen(initialView, mode = "unlock") {
+  currentVaultContext.mode = mode;
+  document.getElementById("splash-screen")?.classList.remove("active");
+  document.getElementById("auth-screen")?.classList.remove("active");
+  document.getElementById("app-screen")?.classList.remove("active");
+
+  const emailEl = document.getElementById("vault-lock-user-email");
+  if (emailEl) emailEl.textContent = currentUser?.email || "";
+
+  const screen = document.getElementById("vault-lock-screen");
+  if (screen) screen.classList.remove("hidden");
+  window.showVaultView(initialView);
+
+  return new Promise((resolve) => {
+    currentVaultContext.pendingResolve = resolve;
+  });
+}
+
+function closeVaultLockScreen(outcome = true) {
+  if (currentVaultContext.cooldownTimer) {
+    clearInterval(currentVaultContext.cooldownTimer);
+    currentVaultContext.cooldownTimer = null;
+  }
+  const screen = document.getElementById("vault-lock-screen");
+  if (screen) screen.classList.add("hidden");
+
+  const resolver = currentVaultContext.pendingResolve;
+  currentVaultContext.pendingResolve = null;
+  if (resolver) resolver(outcome);
+}
+
+function startPinCooldown() {
+  const btn = document.getElementById("vault-pin-submit");
+  const inp = document.getElementById("vault-pin-input");
+  currentVaultContext.cooldownUntil = Date.now() + PIN_COOLDOWN_MS;
+  if (btn) btn.disabled = true;
+  if (inp) inp.disabled = true;
+
+  if (currentVaultContext.cooldownTimer) clearInterval(currentVaultContext.cooldownTimer);
+  const tick = () => {
+    const remSec = Math.ceil((currentVaultContext.cooldownUntil - Date.now()) / 1000);
+    if (remSec <= 0) {
+      clearInterval(currentVaultContext.cooldownTimer);
+      currentVaultContext.cooldownTimer = null;
+      currentVaultContext.wrongAttempts = 0;
+      if (btn) btn.disabled = false;
+      if (inp) {
+        inp.disabled = false;
+        inp.focus();
+      }
+      setVaultError("vault-pin-err", "");
+      return;
+    }
+    setVaultError("vault-pin-err", `Too many wrong PIN attempts. Wait ${remSec}s or use Recovery Key / Reset Keys.`);
+  };
+  tick();
+  currentVaultContext.cooldownTimer = setInterval(tick, 1000);
+}
+
+window.handleVaultPinSubmit = async (e) => {
+  e.preventDefault();
+  if (!currentUser) return;
+  if (Date.now() < currentVaultContext.cooldownUntil) return;
+
+  const pinInp = document.getElementById("vault-pin-input");
+  const pin = (pinInp?.value || "").trim();
+  if (!pin || !/^\d+$/.test(pin) || pin.length < 4) {
+    setVaultError("vault-pin-err", "Enter your numeric security PIN (4–6 digits).");
+    pinInp?.focus();
+    return;
+  }
+
+  const vault = currentVaultContext.vaultData;
+  const userDb = currentVaultContext.userDbData;
+  const encryptedPinBlob = vault?.encryptedPrivKey || vault?.legacyEncryptedPrivKey || userDb?.encryptedPrivKey;
+
+  if (!encryptedPinBlob) {
+    setVaultError("vault-pin-err", "No PIN backup exists for this account. Use Recovery Key or Reset Encryption Keys below.");
+    return;
+  }
+
+  setVaultError("vault-pin-err", "");
+  setVaultFormBusy("vault-pin-submit", true);
+  if (pinInp) pinInp.disabled = true;
+
+  try {
+    const decryptedStr = await unwrapSecretEnvelope(encryptedPinBlob, pin, currentUser.uid);
+    const imp = await importPrivateKeyFromString(decryptedStr);
+
+    // Check if unlocked key matches server publicKeyId (if present)
+    if (userDb?.publicKey) {
+      const serverPubId = userDb.publicKeyId || (await computeKeyId(userDb.publicKey));
+      if (serverPubId && imp.keyId && serverPubId !== imp.keyId) {
+        throw new Error("Stored vault key does not match active profile key");
+      }
+    }
+
+    myPrivateKey = imp.cryptoKey;
+    myKeyId = imp.keyId;
+    if (imp.keyId) {
+      myPrivateKeysById.set(imp.keyId, imp.cryptoKey);
+      myPrivateKeyStringsById.set(imp.keyId, decryptedStr);
+    }
+    persistLocalPrivateKey(currentUser.uid, decryptedStr, imp.keyId, true);
+
+    // Silent v1 -> v2 upgrade in owner-only vault + deleteField cleanup
+    const needsV2Upgrade = !vault?.encryptedPrivKey || vault?.v !== 2 || Boolean(userDb?.encryptedPrivKey);
+    if (needsV2Upgrade) {
+      const wrappedV2 = await wrapSecretV2(decryptedStr, pin);
+      const vaultUpdate = {
+        v: 2,
+        encryptedPrivKey: wrappedV2,
+        activeKeyId: imp.keyId || "",
+        legacyEncryptedPrivKey: deleteField(),
+        updatedAt: serverTimestamp()
+      };
+      await setDoc(doc(db, "users", currentUser.uid, "private", "vault"), vaultUpdate, { merge: true });
+      if (userDb?.encryptedPrivKey !== undefined) {
+        await updateDoc(doc(db, "users", currentUser.uid), {
+          encryptedPrivKey: deleteField(),
+          ...(imp.keyId && !userDb.publicKeyId ? { publicKeyId: imp.keyId } : {})
+        }).catch(() => {});
+      }
+      currentVaultContext.vaultData = { ...(vault || {}), v: 2, encryptedPrivKey: wrappedV2, activeKeyId: imp.keyId };
+    }
+
+    currentVaultContext.wrongAttempts = 0;
+    toast("Encrypted chats unlocked ✓", "ok");
+    closeVaultLockScreen(true);
+  } catch (err) {
+    currentVaultContext.wrongAttempts++;
+    if (pinInp) pinInp.value = "";
+    if (currentVaultContext.wrongAttempts >= MAX_PIN_ATTEMPTS) {
+      startPinCooldown();
+    } else {
+      const remaining = MAX_PIN_ATTEMPTS - currentVaultContext.wrongAttempts;
+      setVaultError("vault-pin-err", `Incorrect PIN. ${remaining} attempt${remaining === 1 ? "" : "s"} left before short cooldown.`);
+    }
+  } finally {
+    setVaultFormBusy("vault-pin-submit", false);
+    if (pinInp && Date.now() >= currentVaultContext.cooldownUntil) {
+      pinInp.disabled = false;
+      pinInp.focus();
+    }
+  }
+};
+
+window.handleVaultRecoveryUnlockSubmit = async (e) => {
+  e.preventDefault();
+  if (!currentUser) return;
+  const inp = document.getElementById("vault-recovery-input");
+  const norm = normalizeCrockfordRecoveryKey(inp?.value || "");
+
+  if (!isValidCrockfordRecoveryKey(norm)) {
+    setVaultError("vault-recovery-unlock-err", "Invalid Recovery Key format. Enter the 26-character CW-XXXXX-... code.");
+    inp?.focus();
+    return;
+  }
+
+  const recoveryBlob = currentVaultContext.vaultData?.recoveryEncryptedPrivKey;
+  if (!recoveryBlob) {
+    updateVaultRecoveryAvailability();
+    return;
+  }
+
+  setVaultError("vault-recovery-unlock-err", "");
+  setVaultFormBusy("vault-recovery-unlock-submit", true);
+
+  try {
+    const decryptedStr = await unwrapSecretEnvelope(recoveryBlob, norm, currentUser.uid);
+    const imp = await importPrivateKeyFromString(decryptedStr);
+
+    currentVaultContext.unlockedPrivKeyStr = decryptedStr;
+    currentVaultContext.unlockedKeyId = imp.keyId;
+    currentVaultContext.mode = "recovery-pin-reset";
+
+    myPrivateKey = imp.cryptoKey;
+    myKeyId = imp.keyId;
+    if (imp.keyId) {
+      myPrivateKeysById.set(imp.keyId, imp.cryptoKey);
+      myPrivateKeyStringsById.set(imp.keyId, decryptedStr);
+    }
+    persistLocalPrivateKey(currentUser.uid, decryptedStr, imp.keyId, true);
+
+    toast("Recovery Key verified! Now set a new 6-digit PIN.", "ok");
+    window.showVaultView("setup");
+  } catch {
+    setVaultError("vault-recovery-unlock-err", "Recovery Key did not match this account's encrypted vault.");
+  } finally {
+    setVaultFormBusy("vault-recovery-unlock-submit", false);
+  }
+};
+
+window.handleRecoveryFileUpload = (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  e.target.value = "";
+  const reader = new FileReader();
+  reader.onload = () => {
+    const text = String(reader.result || "");
+    const match = text.match(/CW-[0-9A-Z]{4,6}(?:-[0-9A-Z]{4,6}){3,6}/i) || text.match(/[0-9A-HJKMNP-TV-Z]{20,32}/i);
+    const inp = document.getElementById("vault-recovery-input");
+    if (inp) {
+      inp.value = match ? match[0].toUpperCase() : text.trim();
+      setVaultError("vault-recovery-unlock-err", "");
+    }
+  };
+  reader.readAsText(file);
+};
+
+window.handleVaultSetupPinSubmit = async (e) => {
+  e.preventDefault();
+  if (!currentUser) return;
+  const p1 = (document.getElementById("vault-setup-pin")?.value || "").trim();
+  const p2 = (document.getElementById("vault-setup-pin-confirm")?.value || "").trim();
+
+  if (!/^\d{6}$/.test(p1)) {
+    setVaultError("vault-setup-err", "PIN must be exactly 6 numeric digits.");
+    document.getElementById("vault-setup-pin")?.focus();
+    return;
+  }
+  if (p1 !== p2) {
+    setVaultError("vault-setup-err", "PINs do not match. Please enter the same 6 digits twice.");
+    document.getElementById("vault-setup-pin-confirm")?.focus();
+    return;
+  }
+
+  setVaultError("vault-setup-err", "");
+  setVaultFormBusy("vault-setup-submit", true);
+
+  try {
+    const mode = currentVaultContext.mode;
+
+    if (mode === "recovery-pin-reset") {
+      // Restored old private key via Recovery Key; re-wrap with new PIN as v2
+      const privKeyStr = currentVaultContext.unlockedPrivKeyStr;
+      const keyId = currentVaultContext.unlockedKeyId;
+      const wrappedPinV2 = await wrapSecretV2(privKeyStr, p1);
+      await setDoc(doc(db, "users", currentUser.uid, "private", "vault"), {
+        v: 2,
+        encryptedPrivKey: wrappedPinV2,
+        activeKeyId: keyId || "",
+        legacyEncryptedPrivKey: deleteField(),
+        updatedAt: serverTimestamp()
+      }, { merge: true });
+
+      if (currentVaultContext.userDbData?.encryptedPrivKey !== undefined) {
+        await updateDoc(doc(db, "users", currentUser.uid), {
+          encryptedPrivKey: deleteField(),
+          ...(keyId ? { publicKeyId: keyId } : {})
+        }).catch(() => {});
+      }
+
+      currentVaultContext.vaultData = {
+        ...(currentVaultContext.vaultData || {}),
+        v: 2,
+        encryptedPrivKey: wrappedPinV2,
+        activeKeyId: keyId
+      };
+      toast("New 6-digit PIN saved! Chats restored ✓", "ok");
+      closeVaultLockScreen(true);
+      return;
+    }
+
+    // "new-account" OR "verified-reset" / "post-reset-setup"
+    const isReset = mode === "verified-reset" || mode === "post-reset-setup";
+    const keyPair = await window.crypto.subtle.generateKey(
+      { name: "ECDH", namedCurve: "P-256" }, true, ["deriveKey", "deriveBits"]
+    );
+    const pubKeyJwk = await window.crypto.subtle.exportKey("jwk", keyPair.publicKey);
+    const privKeyJwk = await window.crypto.subtle.exportKey("jwk", keyPair.privateKey);
+    const privKeyStr = JSON.stringify(privKeyJwk);
+    const newKeyId = await computeKeyId(pubKeyJwk);
+
+    const wrappedPinV2 = await wrapSecretV2(privKeyStr, p1);
+
+    // Archive existing public key in publicKeyHistory on verified reset
+    const existingUser = currentVaultContext.userDbData;
+    const publicKeyHistory = { ...(existingUser?.publicKeyHistory || {}) };
+    if (isReset && existingUser?.publicKey) {
+      const oldPubId = existingUser.publicKeyId || (await computeKeyId(existingUser.publicKey));
+      if (oldPubId && oldPubId !== newKeyId) {
+        publicKeyHistory[oldPubId] = existingUser.publicKey;
+      }
+    }
+
+    // Save private key locally + update server user doc & owner-only vault
+    persistLocalPrivateKey(currentUser.uid, privKeyStr, newKeyId, true);
+    myPrivateKey = keyPair.privateKey;
+    myKeyId = newKeyId;
+    myPrivateKeysById.set(newKeyId, keyPair.privateKey);
+    myPrivateKeyStringsById.set(newKeyId, privKeyStr);
+    convSharedKeysCache.clear();
+
+    const userUpdate = {
+      uid: currentUser.uid,
+      publicKey: pubKeyJwk,
+      publicKeyId: newKeyId,
+      ...(Object.keys(publicKeyHistory).length > 0 ? { publicKeyHistory } : {}),
+      ...(existingUser?.encryptedPrivKey !== undefined ? { encryptedPrivKey: deleteField() } : {})
+    };
+    await setDoc(doc(db, "users", currentUser.uid), userUpdate, { merge: true });
+
+    const vaultDocPayload = {
+      v: 2,
+      encryptedPrivKey: wrappedPinV2,
+      recoveryEncryptedPrivKey: deleteField(),
+      legacyEncryptedPrivKey: deleteField(),
+      activeKeyId: newKeyId,
+      updatedAt: serverTimestamp()
+    };
+    await setDoc(doc(db, "users", currentUser.uid, "private", "vault"), vaultDocPayload, { merge: true });
+
+    currentVaultContext.userDbData = { ...(existingUser || {}), ...userUpdate };
+    currentVaultContext.vaultData = {
+      v: 2,
+      encryptedPrivKey: wrappedPinV2,
+      activeKeyId: newKeyId
+    };
+    currentVaultContext.unlockedPrivKeyStr = privKeyStr;
+    currentVaultContext.unlockedKeyId = newKeyId;
+    currentVaultContext.generatedRecoveryKey = generateCrockfordRecoveryKey();
+    currentVaultContext.recoveryKeyMode = "setup";
+
+    window.showVaultView("recovery-display");
+  } catch (err) {
+    console.error("Setup PIN error:", err);
+    setVaultError("vault-setup-err", err?.message || "Failed to save security PIN.");
+  } finally {
+    setVaultFormBusy("vault-setup-submit", false);
+  }
+};
+
+window.copyCurrentRecoveryKey = async () => {
+  const key = currentVaultContext.generatedRecoveryKey;
+  if (!key) return;
+  try {
+    await navigator.clipboard.writeText(key);
+    toast("Recovery Key copied! Store it somewhere safe.", "ok");
+  } catch {
+    toast("Select and copy the key manually.", "info");
+  }
+};
+
+window.downloadCurrentRecoveryKey = () => {
+  const key = currentVaultContext.generatedRecoveryKey;
+  if (!key) return;
+  const content = [
+    "ChatWave Ultra — End-to-End Encryption Recovery Key",
+    "====================================================",
+    `Account Email : ${currentUser?.email || ""}`,
+    `User ID       : ${currentUser?.uid || ""}`,
+    `Key ID        : ${currentVaultContext.unlockedKeyId || myKeyId || ""}`,
+    `Generated At  : ${new Date().toISOString()}`,
+    "",
+    `RECOVERY KEY  : ${key}`,
+    "",
+    "IMPORTANT:",
+    "- Keep this file private and safe (e.g. Password Manager or Drive).",
+    "- Anyone with this key + your account login can restore your encrypted chats.",
+    "- Generating a new Recovery Key in Settings invalidates this key."
+  ].join("\n");
+
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `chatwave-recovery-key-${(currentUser?.email || "backup").split("@")[0]}.txt`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  toast("Recovery Key .txt downloaded ✓", "ok");
+};
+
+window.confirmSaveGeneratedRecoveryKey = async () => {
+  if (!currentUser || !currentVaultContext.generatedRecoveryKey) return;
+  const privKeyStr = currentVaultContext.unlockedPrivKeyStr || localStorage.getItem(`privKey_${currentUser.uid}`);
+  if (!privKeyStr) {
+    setVaultError("vault-recovery-display-err", "Private key missing from memory.");
+    return;
+  }
+
+  setVaultError("vault-recovery-display-err", "");
+  setVaultFormBusy("vault-btn-recovery-save", true);
+
+  try {
+    const norm = normalizeCrockfordRecoveryKey(currentVaultContext.generatedRecoveryKey);
+    const wrappedRec = await wrapSecretV2(privKeyStr, norm);
+    const vaultUpdate = {
+      v: 2,
+      recoveryEncryptedPrivKey: wrappedRec,
+      activeKeyId: currentVaultContext.unlockedKeyId || myKeyId || "",
+      updatedAt: serverTimestamp()
+    };
+
+    // If created from Settings while legacy v1 existed, upgrade PIN wrapper too if PIN was verified
+    if (currentVaultContext.recoverySettingsPin && currentVaultContext.vaultData?.v !== 2) {
+      vaultUpdate.encryptedPrivKey = await wrapSecretV2(privKeyStr, currentVaultContext.recoverySettingsPin);
+      vaultUpdate.legacyEncryptedPrivKey = deleteField();
+    }
+
+    await setDoc(doc(db, "users", currentUser.uid, "private", "vault"), vaultUpdate, { merge: true });
+    currentVaultContext.vaultData = { ...(currentVaultContext.vaultData || {}), ...vaultUpdate };
+    currentVaultContext.generatedRecoveryKey = null;
+    currentVaultContext.recoverySettingsPin = null;
+
+    updatePrivacySettingsUI();
+    toast(
+      currentVaultContext.recoveryKeyMode === "settings-rotate"
+        ? "New Recovery Key active! Previous key invalidated ✓"
+        : "Recovery Key saved ✓",
+      "ok"
+    );
+    closeVaultLockScreen(true);
+  } catch (err) {
+    console.error("Save recovery key error:", err);
+    setVaultError("vault-recovery-display-err", err?.message || "Could not save Recovery Key.");
+  } finally {
+    setVaultFormBusy("vault-btn-recovery-save", false);
+  }
+};
+
+window.skipGeneratedRecoveryKey = () => {
+  currentVaultContext.generatedRecoveryKey = null;
+  currentVaultContext.recoverySettingsPin = null;
+  updatePrivacySettingsUI();
+  toast("Recovery Key skipped. You can create one anytime in Settings → Privacy & Security.", "info");
+  closeVaultLockScreen(true);
+};
+
+window.cancelSettingsRecoveryKey = () => {
+  currentVaultContext.generatedRecoveryKey = null;
+  currentVaultContext.recoverySettingsPin = null;
+  closeVaultLockScreen(false);
+  if (currentUser) {
+    document.getElementById("app-screen")?.classList.add("active");
+    updatePrivacySettingsUI();
+  }
+};
+
+window.handleVaultVerifiedResetSubmit = async (e) => {
+  e.preventDefault();
+  if (!currentUser) return;
+
+  const providers = (currentUser.providerData || []).map(p => p.providerId);
+  const hasPasswordProvider = providers.includes("password");
+  const hasGoogleProvider = providers.includes("google.com");
+
+  setVaultError("vault-reset-err", "");
+  setVaultFormBusy("vault-reset-submit", true);
+
+  try {
+    if (hasPasswordProvider) {
+      const pw = document.getElementById("vault-reset-password")?.value || "";
+      if (!pw) {
+        setVaultError("vault-reset-err", "Enter your current account password to verify your identity.");
+        document.getElementById("vault-reset-password")?.focus();
+        setVaultFormBusy("vault-reset-submit", false);
+        return;
+      }
+      const cred = EmailAuthProvider.credential(currentUser.email, pw);
+      await reauthenticateWithCredential(currentUser, cred);
+    } else if (hasGoogleProvider) {
+      try {
+        await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
+      } catch (err) {
+        if (err?.code === "auth/popup-blocked" || err?.code === "auth/operation-not-supported-in-this-environment") {
+          sessionStorage.setItem(PENDING_KEY_RESET_STORAGE, JSON.stringify({
+            uid: currentUser.uid,
+            ts: Date.now()
+          }));
+          toast("Popup blocked — redirecting to Google to verify identity…", "info");
+          await reauthenticateWithRedirect(currentUser, new GoogleAuthProvider());
+          return;
+        }
+        throw err;
+      }
+    } else {
+      throw new Error("Unsupported sign-in provider for re-authentication.");
+    }
+
+    currentVaultContext.mode = "verified-reset";
+    toast("Identity verified! Create a new 6-digit PIN.", "ok");
+    window.showVaultView("setup");
+  } catch (err) {
+    console.error("Verified reset auth error:", err);
+    setVaultError("vault-reset-err", friendlyErr(err));
+  } finally {
+    setVaultFormBusy("vault-reset-submit", false);
+  }
+};
+
+window.sendResetPasswordForVault = async () => {
+  if (!currentUser?.email) return;
+  try {
+    await sendPasswordResetEmail(auth, currentUser.email);
+    toast(`Password reset link sent to ${currentUser.email}`, "ok");
+  } catch (err) {
+    setVaultError("vault-reset-err", friendlyErr(err));
+  }
+};
+
+window.handleVaultResetBack = () => {
+  if (myPrivateKey && currentVaultContext.mode === "settings-reset") {
+    closeVaultLockScreen(true);
+    document.getElementById("app-screen")?.classList.add("active");
+    return;
+  }
+  window.showVaultView("pin");
+};
+
+window.retryVaultServerCheck = () => {
+  closeVaultLockScreen(false);
+  window.location.reload();
+};
+
+window.openVerifiedKeyResetFromSettings = async () => {
+  if (!currentUser) return;
+  const ok = await openVaultLockScreen("reset", "settings-reset");
+  if (ok && currentUser) {
+    document.getElementById("app-screen")?.classList.add("active");
+    updatePrivacySettingsUI();
+    if (currentConvId && currentPeer && !currentPeer.isGroup) {
+      openChat(currentConvId, currentPeer.id, currentPeer, currentConv);
+    }
+  }
+};
+
+// ── MAIN VAULT BOOTSTRAP (CALLED FROM onAuthStateChanged) ──
+async function bootstrapUserVault(user, sessionSeq, redirectResetOutcome = null) {
+  // 1. Check local private keys first
+  const localLoaded = await loadLocalPrivateKeysForUser(user.uid);
+  const state = await fetchUserAndVaultState(user.uid);
+  if (sessionSeq !== activeAuthSessionSeq) return { aborted: true };
+
+  currentVaultContext.userDbData = state.userDbData;
+  currentVaultContext.vaultData = state.vaultData;
+  currentVaultContext.serverVerified = state.serverVerified;
+
+  // 2. Resume Google PWA redirect reset if verified
+  if (redirectResetOutcome?.resumed) {
+    const unlocked = await openVaultLockScreen("setup", "post-reset-setup");
+    return { unlocked, serverData: currentVaultContext.userDbData };
+  }
+  if (redirectResetOutcome?.errorMsg) {
+    toast(redirectResetOutcome.errorMsg, "err");
+  }
+
+  // 3. Check if local key exists & matches server publicKeyId (or no server key yet)
+  if (localLoaded && myPrivateKey) {
+    const serverPubKey = state.userDbData?.publicKey;
+    const serverPubId = state.userDbData?.publicKeyId || (serverPubKey ? await computeKeyId(serverPubKey) : null);
+
+    // If server has a DIFFERENT active key (e.g. user reset keys on another device), require unlock of the new key
+    if (serverPubId && myKeyId && serverPubId !== myKeyId) {
+      persistLocalPrivateKey(user.uid, localLoaded.privKeyStr, myKeyId, true);
+      myPrivateKey = null;
+      myKeyId = null;
+    } else {
+      // Zero-friction silent v1 -> vault migration when privKey_<uid> is already in localStorage
+      if (state.userDbData?.encryptedPrivKey && !state.vaultData?.encryptedPrivKey && !state.vaultData?.legacyEncryptedPrivKey) {
+        await migrateLegacyEncryptedPrivKeyToVault(user.uid, state.userDbData.encryptedPrivKey, myKeyId);
+        currentVaultContext.vaultData = {
+          ...(state.vaultData || {}),
+          v: 1,
+          legacyEncryptedPrivKey: state.userDbData.encryptedPrivKey,
+          activeKeyId: myKeyId
+        };
+        if (currentVaultContext.userDbData) {
+          delete currentVaultContext.userDbData.encryptedPrivKey;
+        }
+      }
+      return { unlocked: true, serverData: currentVaultContext.userDbData };
+    }
+  }
+
+  // 4. No usable local key: verify with server before deciding unlock vs brand-new setup
+  if (!state.serverVerified && !state.userDbData) {
+    await openVaultLockScreen("offline", "offline");
+    return { aborted: true };
+  }
+
+  const serverHasPublicKey = Boolean(state.userDbData?.publicKey);
+  const vaultHasBackup = Boolean(
+    state.vaultData?.encryptedPrivKey ||
+    state.vaultData?.legacyEncryptedPrivKey ||
+    state.vaultData?.recoveryEncryptedPrivKey ||
+    state.userDbData?.encryptedPrivKey
+  );
+
+  // Confirmed server read shows NO publicKey & NO vault -> genuine brand new account
+  if (state.serverVerified && !serverHasPublicKey && !vaultHasBackup) {
+    const setupOk = await openVaultLockScreen("setup", "new-account");
+    return { unlocked: setupOk, serverData: currentVaultContext.userDbData };
+  }
+
+  // Existing account with keys: lock strictly until unlocked or verified-reset
+  if (!state.serverVerified && !vaultHasBackup) {
+    await openVaultLockScreen("offline", "offline");
+    return { aborted: true };
+  }
+
+  const initialView = (state.vaultData?.encryptedPrivKey || state.vaultData?.legacyEncryptedPrivKey || state.userDbData?.encryptedPrivKey)
+    ? "pin"
+    : (state.vaultData?.recoveryEncryptedPrivKey ? "recovery-unlock" : "reset");
+
+  const unlocked = await openVaultLockScreen(initialView, "unlock");
+  return { unlocked, serverData: currentVaultContext.userDbData };
+}
+
+// ── SETTINGS ACTIONS: CHANGE PIN & CREATE/ROTATE RECOVERY KEY ──
+window.changeE2EEPin = async () => {
+  if (!currentUser) return;
+  const state = await fetchUserAndVaultState(currentUser.uid);
+  currentVaultContext.userDbData = state.userDbData;
+  currentVaultContext.vaultData = state.vaultData;
+
+  const vault = state.vaultData;
+  const existingBlob = vault?.encryptedPrivKey || vault?.legacyEncryptedPrivKey || state.userDbData?.encryptedPrivKey;
+  let privKeyStr = localStorage.getItem(`privKey_${currentUser.uid}`);
+
+  if (existingBlob) {
+    const verifiedPriv = await window.askPin(
+      "Change PIN (Step 1 of 2)",
+      "Enter your CURRENT security PIN.",
+      {
+        minLength: 4,
+        maxLength: 6,
+        verifyFn: async (oldPin) => {
+          try {
+            return await unwrapSecretEnvelope(existingBlob, oldPin, currentUser.uid);
+          } catch {
+            throw new Error("Incorrect current PIN. Please try again.");
+          }
+        }
+      }
+    );
+    if (!verifiedPriv) return;
+    privKeyStr = verifiedPriv;
+  } else if (!privKeyStr) {
+    toast("Private key missing from this device.", "err");
+    return;
+  }
+
+  const newPin = await window.askPin(
+    existingBlob ? "Change PIN (Step 2 of 2)" : "Create Security PIN",
+    "Enter a new 6-digit PIN to secure your backup.",
+    { minLength: 6, maxLength: 6 }
+  );
+  if (!newPin) return;
+
+  try {
+    const imp = await importPrivateKeyFromString(privKeyStr);
+    const wrappedPinV2 = await wrapSecretV2(privKeyStr, newPin);
+    await setDoc(doc(db, "users", currentUser.uid, "private", "vault"), {
+      v: 2,
+      encryptedPrivKey: wrappedPinV2,
+      legacyEncryptedPrivKey: deleteField(),
+      activeKeyId: imp.keyId || "",
+      updatedAt: serverTimestamp()
+    }, { merge: true });
+
+    if (state.userDbData?.encryptedPrivKey !== undefined) {
+      await updateDoc(doc(db, "users", currentUser.uid), {
+        encryptedPrivKey: deleteField(),
+        ...(imp.keyId && !state.userDbData.publicKeyId ? { publicKeyId: imp.keyId } : {})
+      }).catch(() => {});
+    }
+
+    currentVaultContext.vaultData = { ...(vault || {}), v: 2, encryptedPrivKey: wrappedPinV2, activeKeyId: imp.keyId };
+    updatePrivacySettingsUI();
+    toast(existingBlob ? "E2EE PIN updated ✓" : "E2EE PIN backup enabled ✓", "ok");
+  } catch (err) {
+    console.error("changeE2EEPin error:", err);
+    toast("Failed to update PIN: " + err.message, "err");
+  }
+};
+
+window.manageRecoveryKey = async () => {
+  if (!currentUser) return;
+  const state = await fetchUserAndVaultState(currentUser.uid);
+  currentVaultContext.userDbData = state.userDbData;
+  currentVaultContext.vaultData = state.vaultData;
+
+  const vault = state.vaultData;
+  const existingBlob = vault?.encryptedPrivKey || vault?.legacyEncryptedPrivKey || state.userDbData?.encryptedPrivKey;
+  const hasExistingRecovery = Boolean(vault?.recoveryEncryptedPrivKey);
+  let verifiedPin = null;
+  let privKeyStr = localStorage.getItem(`privKey_${currentUser.uid}`);
+
+  if (existingBlob) {
+    const result = await window.askPin(
+      hasExistingRecovery ? "Rotate Recovery Key" : "Create Recovery Key",
+      hasExistingRecovery
+        ? "Enter your current PIN to generate a new Recovery Key (your old Recovery Key will stop working)."
+        : "Enter your current PIN to confirm creating a Recovery Key.",
+      {
+        minLength: 4,
+        maxLength: 6,
+        verifyFn: async (pin) => {
+          try {
+            const decrypted = await unwrapSecretEnvelope(existingBlob, pin, currentUser.uid);
+            return { decrypted, pin };
+          } catch {
+            throw new Error("Incorrect PIN. Please try again.");
+          }
+        }
+      }
+    );
+    if (!result) return;
+    privKeyStr = result.decrypted;
+    verifiedPin = result.pin;
+  } else if (!privKeyStr) {
+    toast("Unlock your private key first.", "err");
+    return;
+  }
+
+  const imp = await importPrivateKeyFromString(privKeyStr);
+  currentVaultContext.unlockedPrivKeyStr = privKeyStr;
+  currentVaultContext.unlockedKeyId = imp.keyId;
+  currentVaultContext.recoverySettingsPin = verifiedPin;
+  currentVaultContext.generatedRecoveryKey = generateCrockfordRecoveryKey();
+  currentVaultContext.recoveryKeyMode = hasExistingRecovery ? "settings-rotate" : "settings-create";
+
+  const ok = await openVaultLockScreen("recovery-display", "unlock");
+  if (ok && currentUser) {
+    document.getElementById("app-screen")?.classList.add("active");
+    updatePrivacySettingsUI();
+  }
 };
 
 window.forceUnlockKeys = async () => {
-  closeModal("profile-modal");
-  const userSnap = await getDoc(doc(db, "users", currentUser.uid));
-  const dbData = userSnap.exists() ? userSnap.data() : null;
-  // This will trigger the PIN modal again
-  await loadMyPrivateKey(dbData);
+  if (!currentUser) return;
+  const state = await fetchUserAndVaultState(currentUser.uid);
+  currentVaultContext.userDbData = state.userDbData;
+  currentVaultContext.vaultData = state.vaultData;
+  const ok = await openVaultLockScreen("pin", "unlock");
+  if (ok && currentUser) {
+    document.getElementById("app-screen")?.classList.add("active");
+  }
 };
 
 let myReportedReadIds = {}; // Local memory to stop race conditions
@@ -516,7 +1812,7 @@ window.doLogin = async (e) => {
 window.doRegister = async (e) => {
   e.preventDefault();
   const name = document.getElementById("rg-name").value.trim();
-  const email = document.getElementById("rg-email").value.trim();
+  const email = document.getElementById("rg-email").value.trim().toLowerCase();
   const phone = document.getElementById("rg-phone").value.trim();
   const pw = document.getElementById("rg-pw").value;
   setLoading("rg-btn", true);
@@ -526,7 +1822,7 @@ window.doRegister = async (e) => {
     await sendEmailVerification(cred.user);
     await setDoc(doc(db, "users", cred.user.uid), {
       uid: cred.user.uid, name, email, phone: phone || "", photoURL: "", statusMsg: "Hey! I'm using ChatWave Ultra", createdAt: serverTimestamp()
-    });
+    }, { merge: true });
     await signOut(auth);
     document.getElementById("vfy-email").textContent = email;
     document.getElementById("form-reg").classList.remove("active");
@@ -538,13 +1834,8 @@ window.doRegister = async (e) => {
 window.doGoogle = async () => {
   try {
     const provider = new GoogleAuthProvider();
-    const cred = await signInWithPopup(auth, provider);
-    const u = cred.user;
-    const ref = doc(db, "users", u.uid);
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, { uid: u.uid, name: u.displayName || "User", email: u.email, phone: "", photoURL: u.photoURL || "", statusMsg: "Hey! I'm using ChatWave Ultra", createdAt: serverTimestamp() });
-    }
+    await signInWithPopup(auth, provider);
+    // Profile initialization and E2EE key setup are handled atomically inside onAuthStateChanged
   } catch (err) { showErr(friendlyErr(err)); }
 };
 
@@ -880,87 +2171,156 @@ window.doLogout = async () => {
     tokenRefreshTimer = null;
   }
 
-  // 4. Remove local active-tab markers and auth token cache
+  // 4. Remove local active-tab markers, auth token cache, and local private keys
   if (currentUser) {
     try {
       localStorage.removeItem(`cw_active_${currentUser.uid}`);
       localStorage.removeItem(`cw_session_${currentUser.uid}`);
       localStorage.removeItem(`cw_jwt_${currentUser.uid}`);
+      localStorage.removeItem(`privKey_${currentUser.uid}`);
+      localStorage.removeItem(`privKeysHistory_${currentUser.uid}`);
     } catch {}
   }
+  try { sessionStorage.removeItem(PENDING_KEY_RESET_STORAGE); } catch {}
 
-  // 5. Clear cached token
+  // 5. Clear in-memory cryptographic caches & vault state
+  myPrivateKey = null;
+  myKeyId = null;
+  myPrivateKeysById.clear();
+  myPrivateKeyStringsById.clear();
+  convSharedKeysCache.clear();
+  usersCache.clear();
+  if (currentVaultContext.cooldownTimer) {
+    clearInterval(currentVaultContext.cooldownTimer);
+    currentVaultContext.cooldownTimer = null;
+  }
+  currentVaultContext.userDbData = null;
+  currentVaultContext.vaultData = null;
+  currentVaultContext.unlockedPrivKeyStr = null;
+  currentVaultContext.unlockedKeyId = null;
+  currentVaultContext.generatedRecoveryKey = null;
+  currentVaultContext.recoverySettingsPin = null;
+  currentVaultContext.wrongAttempts = 0;
+  currentVaultContext.cooldownUntil = 0;
+  if (currentVaultContext.pendingResolve) {
+    const r = currentVaultContext.pendingResolve;
+    currentVaultContext.pendingResolve = null;
+    r(false);
+  }
+  document.getElementById("vault-lock-screen")?.classList.add("hidden");
+
+  // 6. Clear cached token
   cachedFirebaseToken = null;
   cachedTokenExpMs = 0;
 
-  // 6. Sign out from Firebase Auth
+  // 7. Sign out from Firebase Auth
   await signOut(auth);
 };
 
 const friendlyErr = (err) => {
-  const m = { "auth/user-not-found": "No account with that email.", "auth/wrong-password": "Incorrect password.", "auth/email-already-in-use": "Email already registered.", "auth/invalid-email": "Invalid email address.", "auth/weak-password": "Password too weak (min 6 chars).", "auth/too-many-requests": "Too many attempts. Try again later.", "auth/popup-closed-by-user": "Google sign-in cancelled." };
+  const m = { "auth/user-not-found": "No account with that email.", "auth/wrong-password": "Incorrect password.", "auth/invalid-credential": "Incorrect password or credentials.", "auth/email-already-in-use": "Email already registered.", "auth/invalid-email": "Invalid email address.", "auth/weak-password": "Password too weak (min 6 chars).", "auth/too-many-requests": "Too many attempts. Try again later.", "auth/popup-closed-by-user": "Google sign-in cancelled.", "auth/popup-blocked": "Popup blocked by browser. Allow popups or retry." };
   return m[err.code] || err.message || "Something went wrong.";
 };
 
 // ── AUTH STATE ──
+let unsubMyUserDoc = null;
+
+async function checkPendingGoogleResetRedirect(user) {
+  let rawPending = null;
+  try { rawPending = sessionStorage.getItem(PENDING_KEY_RESET_STORAGE); } catch {}
+  let pending = null;
+  if (rawPending) {
+    try { pending = JSON.parse(rawPending); } catch {}
+  }
+
+  let redirectRes = null;
+  let redirectErr = null;
+  try {
+    redirectRes = await getRedirectResult(auth);
+  } catch (err) {
+    redirectErr = err;
+  }
+
+  if (!pending || pending.uid !== user.uid || (Date.now() - (pending.ts || 0)) > 10 * 60 * 1000) {
+    try { sessionStorage.removeItem(PENDING_KEY_RESET_STORAGE); } catch {}
+    return null;
+  }
+
+  try { sessionStorage.removeItem(PENDING_KEY_RESET_STORAGE); } catch {}
+  if (redirectErr) {
+    return { resumed: false, errorMsg: friendlyErr(redirectErr) };
+  }
+  if (redirectRes && redirectRes.user?.uid === user.uid) {
+    return { resumed: true };
+  }
+  return { resumed: false, errorMsg: "Google identity verification was cancelled." };
+}
+
 onAuthStateChanged(auth, async (user) => {
+  const sessionSeq = ++activeAuthSessionSeq;
+
+  if (unsubMyUserDoc) {
+    unsubMyUserDoc();
+    unsubMyUserDoc = null;
+  }
+
   if (user && user.emailVerified) {
     currentUser = user;
     // Populate synchronous Firebase token cache for Supabase RLS
     await getFirebaseToken(true);
+    if (sessionSeq !== activeAuthSessionSeq) return;
 
     if (tokenRefreshTimer) clearInterval(tokenRefreshTimer);
     tokenRefreshTimer = setInterval(() => {
       getFirebaseToken(true).catch(() => {});
     }, 45 * 60 * 1000);
-    
-    // Fetch the user's current Firestore data first to preserve E2EE keys & custom profiles
-    const myUserSnap = await getDoc(doc(db, "users", user.uid));
-    const myUserData = myUserSnap.exists() ? myUserSnap.data() : null;
 
-    // Run the Smart Loader using Firestore data
-    const newKeys = await loadMyPrivateKey(myUserData);
+    const redirectResetOutcome = await checkPendingGoogleResetRedirect(user);
+    if (sessionSeq !== activeAuthSessionSeq) return;
 
-    // Write Firestore profile (Only basic info now, NO KEYS unless new ones generated!)
+    // Strict Zero-Knowledge Vault Boot (blocks #app-screen until keys unlocked/setup/reset)
+    const boot = await bootstrapUserVault(user, sessionSeq, redirectResetOutcome);
+    if (sessionSeq !== activeAuthSessionSeq || boot?.aborted || !boot?.unlocked || !myPrivateKey) {
+      return;
+    }
+
+    const myUserData = boot.serverData || currentVaultContext.userDbData;
+
+    // Write basic profile fields ONLY (never overwrite E2EE keys here)
     const profileUpdate = {
       uid: user.uid,
       name: myUserData?.name || user.displayName || "User",
-      email: user.email,
+      email: (user.email || myUserData?.email || "").toLowerCase(),
       phone: myUserData?.phone || "",
       photoURL: myUserData?.photoURL || user.photoURL || "",
-      createdAt: myUserData?.createdAt || serverTimestamp()
+      statusMsg: myUserData?.statusMsg || "Hey! I'm using ChatWave Ultra",
+      ...(myUserData?.createdAt ? {} : { createdAt: serverTimestamp() })
     };
 
-    // If new keys were generated, store them in the Firestore document
-    if (newKeys) {
-      profileUpdate.publicKey = newKeys.pubKeyJwk;
-      profileUpdate.encryptedPrivKey = newKeys.encryptedPrivKey || "";
-    }
-
     await setDoc(doc(db, "users", user.uid), profileUpdate, { merge: true });
-    
+    if (sessionSeq !== activeAuthSessionSeq) return;
+
     // Connect to Supabase Presence (Realtime WebSocket)
     startSupabasePresence();
-    
+
+    document.getElementById("vault-lock-screen")?.classList.add("hidden");
     document.getElementById("splash-screen").classList.remove("active");
     document.getElementById("auth-screen").classList.remove("active");
     document.getElementById("app-screen").classList.add("active");
     loadMyProfile();
+    updatePrivacySettingsUI();
     setupNotifications();
     // ── Pre-load blocked list BEFORE first listenConversations call ──
-    // This prevents blocked conversations from briefly appearing on first render
     myBlockedUsers = myUserData?.blockedUsers || [];
     listenConversations();
     startIncomingCallsListener(user.uid);
     // ── Live-sync blocked users from Firestore ──
-    onSnapshot(doc(db, "users", user.uid), (snap) => {
+    unsubMyUserDoc = onSnapshot(doc(db, "users", user.uid), (snap) => {
       const prev = [...myBlockedUsers];
       myBlockedUsers = snap.data()?.blockedUsers || [];
-      // Re-render sidebar if block list changed so blocked chats disappear instantly
       if (JSON.stringify(prev) !== JSON.stringify(myBlockedUsers)) {
         if (unsubConvs) { unsubConvs(); unsubConvs = null; }
         listenConversations();
-        // Close the currently open chat if the peer was just blocked
         if (currentPeer && currentPeer.id && !currentPeer.isGroup && myBlockedUsers.includes(currentPeer.id)) {
           closeChat();
           toast('Chat closed — you blocked this user.', 'info');
@@ -974,10 +2334,16 @@ onAuthStateChanged(auth, async (user) => {
     }
     cachedFirebaseToken = null;
     cachedTokenExpMs = 0;
+    myPrivateKey = null;
+    myKeyId = null;
+    myPrivateKeysById.clear();
+    myPrivateKeyStringsById.clear();
+    convSharedKeysCache.clear();
     stopSupabasePresence(false);
     stopIncomingCallsListener();
     endActiveCallUI();
     currentUser = null;
+    document.getElementById("vault-lock-screen")?.classList.add("hidden");
     document.getElementById("splash-screen").classList.remove("active");
     document.getElementById("auth-screen").classList.add("active");
     document.getElementById("app-screen").classList.remove("active");
@@ -1205,11 +2571,46 @@ window.removeProfilePhoto = async () => {
 window.deleteAccount = async () => {
   if (!confirm("Delete your account? This cannot be undone.")) return;
   try {
+    await deleteDoc(doc(db, "users", currentUser.uid, "private", "vault")).catch(() => {});
     await deleteDoc(doc(db, "users", currentUser.uid));
     await deleteUser(currentUser);
     toast("Account deleted.", "ok");
   } catch { toast("Re-login required to delete account.", "err"); }
 };
+
+async function decryptConvLastMsg(conv, peerId, peerData) {
+  if (conv.lastMsgEncrypted && conv.lastMsg) {
+    if (!myPrivateKey || !peerData) return "🔒 Encrypted message";
+    const meta = {
+      senderKeyId: conv.lastMsgSenderKeyId || null,
+      recipientKeyId: conv.lastMsgRecipientKeyId || null
+    };
+    const isSenderMe = conv.lastMsgSenderId ? conv.lastMsgSenderId === currentUser.uid : null;
+    const tryOrder = isSenderMe !== null ? [isSenderMe] : [true, false];
+
+    let activePeerData = await refreshPeerDataForUnknownKey(
+      peerId,
+      peerData,
+      { senderKeyId: meta.senderKeyId },
+      Boolean(isSenderMe)
+    );
+
+    for (const senderFlag of tryOrder) {
+      const candidates = await getCandidateDecryptKeys(conv.id, meta, activePeerData, senderFlag);
+      if (candidates.length === 0) continue;
+      const res = await tryDecryptWithCandidates(candidates, (key) =>
+        tryDecryptFieldWithIv(conv.lastMsg, conv.lastMsgIv, key)
+      );
+      if (res.ok && res.value) return res.value;
+    }
+    return "🔒 Encrypted message";
+  }
+  if (!conv.lastMsgEncrypted && conv.lastMsg) {
+    return conv.lastMsg;
+  }
+  if (conv.lastMessage) return conv.lastMessage;
+  return peerData?.statusMsg || "Available";
+}
 
 // ── CONVERSATIONS ──
 let prevUnreadTotal = 0; // track previous total to detect new incoming messages
@@ -1294,11 +2695,12 @@ function listenConversations() {
       
       // Fetch user profile from cache (or Firestore if not cached)
       const cached = await fetchUserCached(peerId);
+      const decryptedPreview = await decryptConvLastMsg(conv, peerId, cached);
       const peer = cached 
           ? { name: cached.name, photoURL: cached.photoURL, isGroup: false } 
           : { name: "Unknown", photoURL: "", isGroup: false };
       
-      return { conv, peerId, peer };
+      return { conv: { ...conv, _decryptedLastMsg: decryptedPreview }, peerId, peer };
     }));
 
     // Abort if another snapshot arrived while we were fetching
@@ -1379,7 +2781,7 @@ function renderConvItemSync(conv, peerId, peer, container) {
   
   if (isGroup) {
     const memberCount = (conv.participants || []).length;
-    const subText = conv.groupDesc || `${memberCount} members`;
+    const subText = conv.lastMsg || conv.groupDesc || `${memberCount} members`;
     const photo = conv.groupPhotoURL || peer.photoURL;
     const avContent = photo
       ? `<img src="${esc(photo)}"/>`
@@ -1395,14 +2797,13 @@ function renderConvItemSync(conv, peerId, peer, container) {
         ${unread > 0 ? `<span class="unread-badge">${unread}</span>` : ""}
       </div>`;
   } else {
-    // Pull status message from our Firestore cache!
-    const statusMsg = usersCache.get(peerId)?.statusMsg || "Available";
+    const subText = conv._decryptedLastMsg || usersCache.get(peerId)?.statusMsg || "Available";
 
     item.innerHTML = `
       <div class="av">${peer.photoURL ? `<img src="${esc(peer.photoURL)}"/>` : esc(initials(peer.name))}</div>
       <div class="conv-meta">
         <div class="conv-name">${esc(peer.name)}</div>
-        <div class="conv-last">${esc(statusMsg)}</div> 
+        <div class="conv-last">${esc(subText)}</div> 
       </div>
       <div class="conv-right">
         <span class="conv-time">${esc(fmtTime(conv.lastAt))}</span>
@@ -1485,21 +2886,32 @@ window.startChat = async (peerId) => {
     closeModal("new-chat-modal");
     const ids = [currentUser.uid, peerId].sort();
     const convId = ids.join("_");
-    // setDoc with merge:true creates if not exists, no-op if exists
-    // Avoids reading a non-existent doc (which fails security rules)
-    await setDoc(doc(db, "conversations", convId), {
-      participants: ids,
-      lastMsg: "",
-      lastAt: serverTimestamp(),
-      unread: {}
-    }, { merge: true });
-    
-    // Force unhide the conversation for the current user using dot notation
-    await updateDoc(doc(db, "conversations", convId), {
-      [`hiddenUI.${currentUser.uid}`]: false
-    }).catch(() => {}); // Catch in case the document was just created and rules don't like it or something
+
+    // Try unhiding existing conversation first (preserves lastMsg and unread counts).
+    // Only create defaults when the conversation doc does not yet exist.
+    let updatedExisting = false;
+    try {
+      await updateDoc(doc(db, "conversations", convId), {
+        [`hiddenUI.${currentUser.uid}`]: false
+      });
+      updatedExisting = true;
+    } catch {
+      updatedExisting = false;
+    }
+
+    if (!updatedExisting) {
+      await setDoc(doc(db, "conversations", convId), {
+        participants: ids,
+        lastMsg: "",
+        lastAt: serverTimestamp(),
+        unread: {},
+        hiddenUI: { [currentUser.uid]: false }
+      }, { merge: true });
+    }
+
     const peerSnap = await getDoc(doc(db, "users", peerId));
     const peer = peerSnap.exists() ? peerSnap.data() : { name: "Unknown", photoURL: "" };
+    if (peerSnap.exists()) usersCache.set(peerId, peer);
     openChat(convId, peerId, peer);
   } catch (err) {
     console.error("startChat error:", err);
@@ -1671,7 +3083,6 @@ window.openChat = async (convId, peerId, peer, convObj) => {
       name: convData?.groupName || peer?.name || "Group",
       photoURL: convData?.groupPhotoURL || ""
     };
-    currentSharedKey = null;
     amIBlocked = false;
 
     document.getElementById("welcome").classList.add("hidden");
@@ -1707,20 +3118,14 @@ window.openChat = async (convId, peerId, peer, convObj) => {
 
     // ── SHADOW BLOCK: check if the peer has blocked ME ──
     amIBlocked = (peerData?.blockedUsers || []).includes(currentUser.uid);
-    
-    if (peerData && peerData.publicKey) {
-        currentSharedKey = await deriveSharedKey(peerData.publicKey);
-    } else {
-        currentSharedKey = null; // Peer is using an old account without E2EE
-    }
 
     document.getElementById("welcome").classList.add("hidden");
     document.getElementById("chat-view").classList.remove("hidden");
-    document.getElementById("peer-name").textContent = peer.name;
+    document.getElementById("peer-name").textContent = currentPeer.name || peer.name;
     const peerAv = document.getElementById("peer-av");
     if (peerAv) {
       peerAv.className = "av";
-      avatarEl(peerAv, peer.name, peer.photoURL);
+      avatarEl(peerAv, currentPeer.name || peer.name, currentPeer.photoURL || peer.photoURL);
     }
   }
 
@@ -1745,7 +3150,14 @@ window.openChat = async (convId, peerId, peer, convObj) => {
       const unsubPeerDoc = onSnapshot(doc(db, "users", peerId), (snap) => {
         const data = snap.data();
         if (!data) return;
+        const prevPubId = currentPeer?.publicKeyId || null;
+        const prevPubStr = currentPeer?.publicKey ? JSON.stringify(currentPeer.publicKey) : "";
+        const nextPubStr = data.publicKey ? JSON.stringify(data.publicKey) : "";
+
         usersCache.set(peerId, data);
+        if (currentPeer && currentPeer.id === peerId) {
+          currentPeer = { ...currentPeer, ...data, id: peerId, isGroup: false };
+        }
         document.getElementById("peer-name").textContent = data.name || "Unknown";
         const peerAv = document.getElementById("peer-av");
         if (peerAv) {
@@ -1756,6 +3168,11 @@ window.openChat = async (convId, peerId, peer, convObj) => {
         if (isNowBlocked !== amIBlocked) {
           amIBlocked = isNowBlocked;
           if (amIBlocked) renderPeerPresenceUI(false, null);
+        }
+
+        // Refresh message decryption automatically if peer rotated/updated their E2EE public key
+        if (currentConvId === convId && (data.publicKeyId !== prevPubId || nextPubStr !== prevPubStr)) {
+          listenMessages(convId);
         }
       });
       unsubPeerPresence = () => {
@@ -1791,78 +3208,142 @@ window.closeChat = () => {
   if (btnVideo) btnVideo.classList.remove("hidden");
 };
 
+async function refreshPeerDataForUnknownKey(peerId, peerData, msg, isMe) {
+  if (!peerId || isMe) return peerData;
+  const targetPeerKeyId = msg.senderKeyId;
+  if (!targetPeerKeyId) return peerData;
+  const known = await findPeerPubKeyById(peerData, targetPeerKeyId);
+  if (known) return peerData;
+  try {
+    const freshSnap = await getDocFromServer(doc(db, "users", peerId)).catch(() => getDoc(doc(db, "users", peerId)));
+    if (freshSnap?.exists()) {
+      const fresh = freshSnap.data();
+      usersCache.set(peerId, fresh);
+      if (currentPeer && currentPeer.id === peerId) {
+        currentPeer = { ...currentPeer, ...fresh, id: peerId, isGroup: false };
+      }
+      return fresh;
+    }
+  } catch {}
+  return peerData;
+}
+
 function listenMessages(convId) {
   if (unsubMsgs) unsubMsgs();
   let isFirstLoad = true;
-  // 👈 FIX: Order descending and limit to 50, to stop fetching huge chat histories
   const q = myClearedAt
     ? query(collection(db, "conversations", convId, "messages"), where("createdAt", ">", myClearedAt), orderBy("createdAt", "desc"), limit(50))
     : query(collection(db, "conversations", convId, "messages"), orderBy("createdAt", "desc"), limit(50));
-  unsubMsgs = onSnapshot(q, async (snap) => { // 👈 Make this callback async
-    // 👈 FIX: Reverse the documents so the UI still displays them top-to-bottom (oldest at top, newest at bottom)
+  unsubMsgs = onSnapshot(q, async (snap) => {
     const docs = [...snap.docs].reverse();
-    
     const inner = document.getElementById("msgs-inner");
     inner.innerHTML = "";
     let lastDate = null;
-    
-    // 👈 E2EE UPDATE: Process all docs and decrypt in parallel
+
+    const isGroupConv = !!(currentConv?.isGroup || currentPeer?.isGroup);
+    const peerId = (!isGroupConv && currentPeer?.id) ? currentPeer.id : null;
+    let peerData = peerId ? (usersCache.get(peerId) || currentPeer) : null;
+
     const processedMsgs = await Promise.all(docs.map(async (d) => {
-        const msg = { id: d.id, ...d.data() };
-        if (msg.senderId === currentUser.uid && d.metadata.hasPendingWrites) msg.isPending = true;
-        
-        // 👈 WHATSAPP CALL LOG: Call event documents bypass encryption
-        if (msg.type === "call") {
+      const msg = { id: d.id, ...d.data() };
+      if (msg.senderId === currentUser.uid && d.metadata.hasPendingWrites) msg.isPending = true;
+
+      if (msg.type === "call" || msg.type === "system") {
+        return { msg, d };
+      }
+
+      const isLegacyEncrypted = !isGroupConv &&
+        msg.encrypted === undefined &&
+        Boolean(msg.text && msg.text.length >= 38 && /^[A-Za-z0-9+/]+={0,2}$/.test(msg.text));
+
+      const shouldDecrypt = !isGroupConv && (msg.encrypted === true || isLegacyEncrypted);
+
+      if (shouldDecrypt) {
+        const isMe = msg.senderId === currentUser.uid;
+        if (!myPrivateKey) {
+          msg._undecryptable = true;
+          msg.text = "";
+          msg.image = null;
+          msg.audio = null;
+          msg.replyTo = null;
+          msg.preview = null;
           return { msg, d };
         }
 
-        // Explicit encrypted flag takes precedence.
-        // Legacy fallback: for older messages sent before encrypted flag existed, check length & base64
-        const isLegacyEncrypted = msg.encrypted === undefined &&
-          currentSharedKey &&
-          msg.text &&
-          msg.text.length >= 38 &&
-          /^[A-Za-z0-9+/]+={0,2}$/.test(msg.text);
+        peerData = await refreshPeerDataForUnknownKey(peerId, peerData, msg, isMe);
+        const candidates = await getCandidateDecryptKeys(convId, msg, peerData, isMe);
 
-        const shouldDecrypt = currentSharedKey && (msg.encrypted === true || isLegacyEncrypted);
+        let matchedKey = null;
+        let failedAnyField = false;
 
-        if (shouldDecrypt) {
-          if (msg.text) {
-            msg.text = await decryptText(msg.text, currentSharedKey);
+        const decryptMsgField = async (cipherStr) => {
+          if (!cipherStr || typeof cipherStr !== "string") return cipherStr;
+          if (matchedKey) {
+            const r = await tryDecryptText(cipherStr, matchedKey);
+            if (r.ok) return r.text;
           }
-          if (msg.image && !msg.image.startsWith("http")) {
-            msg.image = await decryptText(msg.image, currentSharedKey);
+          const res = await tryDecryptWithCandidates(candidates, (k) => tryDecryptText(cipherStr, k));
+          if (res.ok) {
+            matchedKey = res.key;
+            return res.value;
           }
-          if (msg.audio) {
-            if (typeof msg.audio === "string" && !msg.audio.startsWith("http")) {
-              msg.audio = await decryptText(msg.audio, currentSharedKey);
-            } else if (msg.audio && msg.audio.url && !msg.audio.url.startsWith("http")) {
-              msg.audio.url = await decryptText(msg.audio.url, currentSharedKey);
-            }
+          failedAnyField = true;
+          return null;
+        };
+
+        if (msg.text) {
+          const dec = await decryptMsgField(msg.text);
+          if (dec !== null) msg.text = dec;
+        }
+        if (msg.image && typeof msg.image === "string" && !msg.image.startsWith("http")) {
+          const decImg = await decryptMsgField(msg.image);
+          if (decImg !== null) msg.image = decImg;
+        }
+        if (msg.audio) {
+          if (typeof msg.audio === "string" && !msg.audio.startsWith("http")) {
+            const decAud = await decryptMsgField(msg.audio);
+            if (decAud !== null) msg.audio = decAud;
+          } else if (msg.audio && msg.audio.url && !msg.audio.url.startsWith("http")) {
+            const decUrl = await decryptMsgField(msg.audio.url);
+            if (decUrl !== null) msg.audio.url = decUrl;
           }
-          if (msg.replyTo && msg.replyTo.text) {
-            msg.replyTo.text = await decryptText(msg.replyTo.text, currentSharedKey);
-          }
-          if (msg.preview && typeof msg.preview === "string") {
+        }
+        if (msg.replyTo && msg.replyTo.text) {
+          const decReply = await decryptMsgField(msg.replyTo.text);
+          msg.replyTo.text = decReply !== null ? decReply : "🔒 Encrypted message";
+        }
+        if (msg.preview && typeof msg.preview === "string") {
+          const decPreview = await decryptMsgField(msg.preview);
+          if (decPreview) {
             try {
-              const decryptedPreview = await decryptText(msg.preview, currentSharedKey);
-              if (decryptedPreview && !decryptedPreview.startsWith("🔒")) {
-                msg.preview = JSON.parse(decryptedPreview);
-              } else {
-                msg.preview = null;
-              }
+              msg.preview = JSON.parse(decPreview);
             } catch {
               msg.preview = null;
             }
+          } else {
+            msg.preview = null;
           }
         }
-        
-        return { msg, d };
+
+        // Prevent raw Base64 ciphertext leak if decryption failed on primary payload
+        if (failedAnyField && !matchedKey) {
+          msg._undecryptable = true;
+          msg.text = "";
+          msg.image = null;
+          msg.audio = null;
+          msg.replyTo = null;
+          msg.preview = null;
+        }
+      }
+
+      return { msg, d };
     }));
+
+    const lastSeenSenderKeyByUid = new Map();
 
     processedMsgs.forEach(({ msg, d }) => {
       if (myBlockedUsers.includes(msg.senderId)) { knownMsgIds.add(d.id); return; }
-      
+
       const dateStr = fmtDate(msg.createdAt);
       if (dateStr !== lastDate) {
         const sep = document.createElement("div");
@@ -1871,47 +3352,47 @@ function listenMessages(convId) {
         inner.appendChild(sep);
         lastDate = dateStr;
       }
-      inner.appendChild(buildMsgEl(msg));
+
+      if (!isGroupConv && msg.type !== "call" && msg.type !== "system" && msg.senderKeyId) {
+        const prevSenderKey = lastSeenSenderKeyByUid.get(msg.senderId);
+        if (prevSenderKey && prevSenderKey !== msg.senderKeyId) {
+          const keyNotice = document.createElement("div");
+          keyNotice.className = "msg-system-row";
+          keyNotice.innerHTML = `<div class="msg-system-pill"><span class="material-symbols-outlined" style="font-size:14px;">enhanced_encryption</span><span>Encryption keys updated</span></div>`;
+          inner.appendChild(keyNotice);
+        }
+        lastSeenSenderKeyByUid.set(msg.senderId, msg.senderKeyId);
+      }
+
+      inner.appendChild(buildMsgEl(msg, peerData));
       knownMsgIds.add(d.id);
     });
     isFirstLoad = false;
     const box = document.getElementById("msgs-box");
     box.scrollTop = box.scrollHeight;
-    
-    // The Eye Tracker: Report the exact ID of the latest message seen from the peer
-    // The Eye Tracker: Report the exact ID of the latest message seen from the peer
-   // The Eye Tracker: Report the exact ID of the latest message seen from the peer
+
     const theirMsgs = docs.filter(d => d.data().senderId !== currentUser.uid);
     const newestMsg = theirMsgs[theirMsgs.length - 1];
-    
+
     if (newestMsg) {
       const convData = allConvs.find(c => c.id === convId);
-      // Get the current read ID from either our local memory OR the database
       const currentReadId = myReportedReadIds[convId] || (convData ? convData.lastReadId?.[currentUser.uid] : null);
-      
-      // Only trigger if we haven't already reported this exact ID
       if (currentReadId !== newestMsg.id) {
-        
-        // 1. Mark it as locally reported to prevent race condition loops
         myReportedReadIds[convId] = newestMsg.id;
-        
-        // 2. Queue the read receipt
         pendingReadReceipt = {
           convId: convId,
           msgId: newestMsg.id,
           ts: newestMsg.data().createdAt || null
         };
-        
-        // 3. Attempt to send it (will ONLY send if the window is actively focused)
         trySendReadReceipt();
       }
     }
 
-    updateBlueTicks(convId); // Force tick check after DOM is drawn
+    updateBlueTicks(convId);
   });
 }
 
-function buildMsgEl(msg) {
+function buildMsgEl(msg, peerDataSnapshot = null) {
   // 👈 WHATSAPP CALL LOG: Render dedicated call message card
   if (msg.type === "call") {
     return buildCallMsgEl(msg);
@@ -2003,12 +3484,20 @@ function buildMsgEl(msg) {
     const audioData = typeof msg.audio === "string" 
       ? { url: msg.audio, duration: 0, isEncryptedBinary: false } 
       : msg.audio;
-    const voiceCard = buildVoiceMsgEl(audioData, msg, isMe);
+    const voiceCard = buildVoiceMsgEl(audioData, msg, isMe, {
+      convId: currentConvId,
+      peerData: peerDataSnapshot || (currentPeer && !currentPeer.isGroup ? { ...currentPeer } : null)
+    });
     bubble.appendChild(voiceCard);
   }
   
-  // 3. Render Text securely
-  if (msg.text) {
+  // 3. Render Text or Locked Note securely
+  if (msg._undecryptable) {
+    const lockedSpan = document.createElement("span");
+    lockedSpan.className = "locked-msg-note";
+    lockedSpan.innerHTML = `<span class="material-symbols-outlined">lock</span><span>Encrypted with a previous key — unable to decrypt on this device</span>`;
+    bubble.appendChild(lockedSpan);
+  } else if (msg.text) {
     const textNode = document.createElement("span");
     textNode.textContent = msg.text;
     bubble.appendChild(textNode);
@@ -2137,7 +3626,9 @@ window.ctxReply = () => {
   const isMe = ctxMsgData.senderId === currentUser.uid;
   const isGroup = !!(currentConv?.isGroup || currentPeer?.isGroup);
   const senderName = isMe ? "You" : (isGroup ? (ctxMsgData.senderName || "Member") : (currentPeer?.name || "User"));
-  let previewText = ctxMsgData.text || (ctxMsgData.image ? "📷 Photo" : "Attachment");
+  let previewText = ctxMsgData._undecryptable
+    ? "🔒 Encrypted message"
+    : (ctxMsgData.text || (ctxMsgData.image ? "📷 Photo" : (ctxMsgData.audio ? "🎙️ Voice note" : "Attachment")));
   
   replyingTo = {
     id: ctxMsgId,
@@ -2165,22 +3656,44 @@ window.scrollToMsg = (id) => {
   }
 };
 
+async function resolveSendKeyInfo(isGroup) {
+  if (isGroup || !currentPeer?.publicKey) return null;
+  if (!myPrivateKey) {
+    toast("Unlock your encryption keys before sending messages.", "err");
+    await window.forceUnlockKeys();
+    if (!myPrivateKey) return false;
+  }
+  const info = await getActiveConvSharedKeyInfo(currentConvId, currentPeer);
+  if (!info) {
+    toast("Unable to derive encryption key for this contact.", "err");
+    return false;
+  }
+  return info;
+}
+
 // ── SEND MESSAGE ──
-window.sendMsg = async (customText, imgUrl, audioData) => {
+window.sendMsg = async (customText, imgUrl, audioData, precomputedKeyInfo = undefined) => {
   const inp = document.getElementById("msg-inp");
   const text = (customText !== undefined && customText !== null) ? customText : inp.value.trim();
   if (!text && !imgUrl && !audioData) return;          // must have text OR image OR audio
   if (!currentConvId || !currentPeer) return;
-  if (!imgUrl && !audioData) { inp.value = ""; autoResize(inp); }
-  
+
   const isGroup = !!(currentConv?.isGroup || currentPeer?.isGroup);
-  const isE2EE = !isGroup && !!currentSharedKey;
+  const keyInfo = precomputedKeyInfo !== undefined ? precomputedKeyInfo : await resolveSendKeyInfo(isGroup);
+  if (keyInfo === false) return; // Blocked from plaintext downgrade when 1:1 E2EE keys are locked
+
+  if (!imgUrl && !audioData) { inp.value = ""; autoResize(inp); }
+
+  const activeKey = keyInfo?.sharedKey || null;
+  const isE2EE = !isGroup && !!activeKey;
 
   // Build message document
   const msgData = {
     senderId: currentUser.uid,
     createdAt: serverTimestamp(),
     encrypted: isE2EE,
+    ...(isE2EE && keyInfo.myKeyId ? { senderKeyId: keyInfo.myKeyId } : {}),
+    ...(isE2EE && keyInfo.peerKeyId ? { recipientKeyId: keyInfo.peerKeyId } : {}),
     ...(imgUrl ? { image: imgUrl } : {}),
     ...(audioData ? { audio: audioData } : {})
   };
@@ -2198,14 +3711,14 @@ window.sendMsg = async (customText, imgUrl, audioData) => {
       text: replyingTo.text
     };
     if (isE2EE) {
-      msgData.replyTo.text = await encryptText(replyingTo.text, currentSharedKey);
+      msgData.replyTo.text = await encryptText(replyingTo.text, activeKey);
     }
   }
 
   // Encrypt link preview for E2EE chats
   if (currentLinkPreview && !imgUrl) {
     if (isE2EE) {
-      msgData.preview = await encryptText(JSON.stringify(currentLinkPreview), currentSharedKey);
+      msgData.preview = await encryptText(JSON.stringify(currentLinkPreview), activeKey);
     } else {
       msgData.preview = currentLinkPreview;
     }
@@ -2214,9 +3727,9 @@ window.sendMsg = async (customText, imgUrl, audioData) => {
   // Encrypt text if we have a shared key
   if (text) {
     if (isE2EE) {
-      msgData.text = await encryptText(text, currentSharedKey);
+      msgData.text = await encryptText(text, activeKey);
     } else {
-      msgData.text = text; // Fallback for non-E2EE accounts & group chats
+      msgData.text = text; // Fallback for non-E2EE legacy accounts & group chats
     }
   } else {
     msgData.text = "";
@@ -2225,13 +3738,15 @@ window.sendMsg = async (customText, imgUrl, audioData) => {
   await addDoc(collection(db, "conversations", currentConvId, "messages"), msgData);
   if (!imgUrl) clearLinkPreview();
 
-  const lastSnippet = audioData ? "🎙️ Voice note" : (imgUrl ? "📷 Photo" : (text || ""));
+  const lastSnippet = (audioData ? "🎙️ Voice note" : (imgUrl ? "📷 Photo" : (text || ""))).slice(0, 240);
 
   if (isGroup) {
     const participants = currentConv?.participants || [];
     const updatePayload = {
       lastAt: serverTimestamp(),
-      lastMessage: lastSnippet,
+      lastMsg: lastSnippet,
+      lastMsgEncrypted: false,
+      lastMessage: deleteField(),
       [`unread.${currentUser.uid}`]: 0,
       [`hiddenUI.${currentUser.uid}`]: false
     };
@@ -2245,9 +3760,29 @@ window.sendMsg = async (customText, imgUrl, audioData) => {
   } else {
     // Shadow-block: skip conversation doc update if peer has blocked me
     if (!amIBlocked) {
+      let convPreviewUpdate = {};
+      if (isE2EE && lastSnippet) {
+        const { ct, iv } = await encryptFieldWithIv(lastSnippet, activeKey);
+        convPreviewUpdate = {
+          lastMsg: ct,
+          lastMsgEncrypted: true,
+          lastMsgIv: iv,
+          lastMsgSenderKeyId: keyInfo.myKeyId || "",
+          lastMsgRecipientKeyId: keyInfo.peerKeyId || "",
+          lastMsgSenderId: currentUser.uid,
+          lastMessage: deleteField()
+        };
+      } else {
+        convPreviewUpdate = {
+          lastMsg: lastSnippet,
+          lastMsgEncrypted: false,
+          lastMessage: deleteField()
+        };
+      }
+
       await updateDoc(doc(db, "conversations", currentConvId), {
         lastAt: serverTimestamp(),
-        lastMessage: lastSnippet,
+        ...convPreviewUpdate,
         [`unread.${currentPeer.id}`]: increment(1),
         [`unread.${currentUser.uid}`]: 0,
         [`hiddenUI.${currentUser.uid}`]: false,
@@ -2332,6 +3867,8 @@ window.uploadChatImg = async (e) => {
   // Reset input so same file can be re-selected
   e.target.value = "";
   const isGroup = !!(currentConv?.isGroup || currentPeer?.isGroup);
+  const keyInfo = await resolveSendKeyInfo(isGroup);
+  if (keyInfo === false) return;
 
   // Show spinner inside the message area
   const inner = document.getElementById("msgs-inner");
@@ -2379,11 +3916,11 @@ window.uploadChatImg = async (e) => {
 
     // 4. Encrypt for 1:1 E2EE chat or send plaintext for group chat
     let finalUrl = publicUrl;
-    if (!isGroup && currentSharedKey) {
-      finalUrl = await encryptText(publicUrl, currentSharedKey);
+    if (!isGroup && keyInfo?.sharedKey) {
+      finalUrl = await encryptText(publicUrl, keyInfo.sharedKey);
     }
 
-    await sendMsg(null, finalUrl);
+    await sendMsg(null, finalUrl, null, keyInfo);
     toast(`Image sent (${compSizeKb} KB • saved ${savedPercent}%) ✓`, "ok");
   } catch (err) {
     indicator.remove();
@@ -2698,7 +4235,9 @@ window.finishAndSendVoiceRecord = async () => {
   voiceRecordSeconds = 0;
 
   const isGroup = !!(currentConv?.isGroup || currentPeer?.isGroup);
-  const isE2EE = !isGroup && !!currentSharedKey;
+  const keyInfo = await resolveSendKeyInfo(isGroup);
+  if (keyInfo === false) return;
+  const isE2EE = !isGroup && !!keyInfo?.sharedKey;
 
   const indicator = document.createElement("div");
   indicator.className = "upload-indicator";
@@ -2711,7 +4250,7 @@ window.finishAndSendVoiceRecord = async () => {
 
     if (isE2EE) {
       // Scramble into binary ciphertext before uploading
-      uploadBlob = await encryptAudioBlob(finalBlob, currentSharedKey);
+      uploadBlob = await encryptAudioBlob(finalBlob, keyInfo.sharedKey);
       fileExt = "bin";
     }
 
@@ -2743,7 +4282,7 @@ window.finishAndSendVoiceRecord = async () => {
 
     let finalUrl = publicUrl;
     if (isE2EE) {
-      finalUrl = await encryptText(publicUrl, currentSharedKey);
+      finalUrl = await encryptText(publicUrl, keyInfo.sharedKey);
     }
 
     const audioPayload = {
@@ -2752,7 +4291,7 @@ window.finishAndSendVoiceRecord = async () => {
       isEncryptedBinary: isE2EE
     };
 
-    await sendMsg(null, null, audioPayload);
+    await sendMsg(null, null, audioPayload, keyInfo);
     toast(`Voice note sent (${fmtAudioTime(finalDuration)}) ✓`, "ok");
   } catch (err) {
     indicator.remove();
@@ -2761,7 +4300,7 @@ window.finishAndSendVoiceRecord = async () => {
   }
 };
 
-function buildVoiceMsgEl(audioData, msg, isMe) {
+function buildVoiceMsgEl(audioData, msg, isMe, voiceCtx = {}) {
   const createdMs = msg.createdAt?.toMillis?.() || (typeof msg.createdAt === 'number' ? msg.createdAt : Date.now());
   const isExpired = (Date.now() - createdMs) > (7 * 24 * 60 * 60 * 1000);
 
@@ -2907,11 +4446,23 @@ function buildVoiceMsgEl(audioData, msg, isMe) {
           const iv = new Uint8Array(fullBuffer.slice(0, 12));
           const ciphertext = fullBuffer.slice(12);
 
-          const decryptedBuffer = await crypto.subtle.decrypt(
-            { name: "AES-GCM", iv: iv },
-            currentSharedKey,
-            ciphertext
-          );
+          const peerData = voiceCtx.peerData || (currentPeer && !currentPeer.isGroup ? currentPeer : null);
+          const convId = voiceCtx.convId || currentConvId;
+          const candidates = await getCandidateDecryptKeys(convId, msg, peerData, isMe);
+          if (candidates.length === 0) throw new Error("Encryption key locked or unavailable");
+
+          let decryptedBuffer = null;
+          for (const key of candidates) {
+            try {
+              decryptedBuffer = await crypto.subtle.decrypt(
+                { name: "AES-GCM", iv: iv },
+                key,
+                ciphertext
+              );
+              break;
+            } catch {}
+          }
+          if (!decryptedBuffer) throw new Error("Encrypted with a previous key");
 
           const decryptedBlob = new Blob([decryptedBuffer], { type: "audio/webm" });
           playableUrl = URL.createObjectURL(decryptedBlob);
@@ -3063,6 +4614,7 @@ function showCtxMenu(e, msg, isMe) {
   menu.style.left = `${Math.min(e.clientX, window.innerWidth - 160)}px`;
   menu.classList.remove("hidden");
   document.getElementById("msg-ctx-delete").classList.toggle("hidden", !isMe);
+  document.getElementById("msg-ctx-copy").classList.toggle("hidden", Boolean(msg._undecryptable));
 }
 document.addEventListener("click", () => document.getElementById("msg-ctx").classList.add("hidden"));
 window.ctxCopy = () => { navigator.clipboard.writeText(ctxMsgData?.text || ""); toast("Copied!", "ok"); };
@@ -3077,7 +4629,13 @@ window.ctxDelete = async () => {
     const lastAt = convSnap.data()?.lastAt?.toMillis?.() ?? 0;
     if (msgTs >= lastAt) {
       await updateDoc(doc(db, "conversations", currentConvId), {
-        lastMsg: "🚫 Message deleted"
+        lastMsg: "🚫 Message deleted",
+        lastMsgEncrypted: false,
+        lastMsgIv: deleteField(),
+        lastMsgSenderKeyId: deleteField(),
+        lastMsgRecipientKeyId: deleteField(),
+        lastMsgSenderId: deleteField(),
+        lastMessage: deleteField()
       }).catch(() => {});
     }
   }
@@ -3156,7 +4714,13 @@ window.clearChat = async () => {
     await updateDoc(doc(db, "conversations", currentConvId), {
       [`cleared.${currentUser.uid}`]: nowTs,
       [`unread.${currentUser.uid}`]: 0,
-      lastMsg: "Chat cleared"
+      lastMsg: "Chat cleared",
+      lastMsgEncrypted: false,
+      lastMsgIv: deleteField(),
+      lastMsgSenderKeyId: deleteField(),
+      lastMsgRecipientKeyId: deleteField(),
+      lastMsgSenderId: deleteField(),
+      lastMessage: deleteField()
     });
     myClearedAt = nowTs;
     listenMessages(currentConvId);
@@ -3176,7 +4740,13 @@ window.clearChatEveryone = async () => {
   try {
     const nowTs = Timestamp.now();
     const updatePayload = {
-      lastMsg: "Chat cleared"
+      lastMsg: "Chat cleared",
+      lastMsgEncrypted: false,
+      lastMsgIv: deleteField(),
+      lastMsgSenderKeyId: deleteField(),
+      lastMsgRecipientKeyId: deleteField(),
+      lastMsgSenderId: deleteField(),
+      lastMessage: deleteField()
     };
     if (isGroup) {
       const participants = currentConv?.participants || [];
@@ -3240,7 +4810,13 @@ window.deleteConvEveryone = async () => {
     const nowTs = Timestamp.now();
     closeChat(); // stop listeners
     const updatePayload = {
-      lastMsg: isGroup ? "Group deleted by admin" : "Chat deleted"
+      lastMsg: isGroup ? "Group deleted by admin" : "Chat deleted",
+      lastMsgEncrypted: false,
+      lastMsgIv: deleteField(),
+      lastMsgSenderKeyId: deleteField(),
+      lastMsgRecipientKeyId: deleteField(),
+      lastMsgSenderId: deleteField(),
+      lastMessage: deleteField()
     };
     if (isGroup) {
       (currentConv?.participants || []).forEach(p => {

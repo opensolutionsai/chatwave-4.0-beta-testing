@@ -711,13 +711,38 @@
               </div>
             </div>
             <div class="settings-sub-actions">
-              <button class="btn-secondary" onclick="changeE2EEPin()" type="button">
+              <button class="btn-secondary" id="btn-change-pin" onclick="changeE2EEPin()" type="button">
                 <span class="material-symbols-outlined">key</span>
-                <span>Change Security PIN</span>
+                <span id="btn-change-pin-label">Change Security PIN</span>
               </button>
               <button id="unlock-chats-btn" class="btn-primary hidden" onclick="forceUnlockKeys()" type="button">
                 <span class="material-symbols-outlined">lock_open</span>
                 <span>Unlock Messages Now</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- Recovery Key & Key Troubleshooting Card -->
+          <div class="settings-card">
+            <div class="settings-row-item">
+              <div>
+                <h4>PIN Recovery Key Backup <span id="recovery-key-status-badge" class="badge-tertiary">Checking…</span></h4>
+                <p id="recovery-key-status-desc">Save a 26-character Recovery Key so you can restore all chats even if you forget your 6-digit PIN.</p>
+              </div>
+              <button class="btn-secondary btn-sm" id="btn-manage-recovery-key" onclick="manageRecoveryKey()" type="button">
+                <span class="material-symbols-outlined">vpn_key</span>
+                <span id="btn-manage-recovery-key-label">Create Recovery Key</span>
+              </button>
+            </div>
+            <div class="settings-divider"></div>
+            <div class="settings-row-item">
+              <div>
+                <h4>Reset Encryption Keys</h4>
+                <p>If you lost your PIN and Recovery Key on another device, generate fresh keys after verifying your identity.</p>
+              </div>
+              <button class="btn-secondary btn-sm" id="btn-settings-reset-keys" onclick="openVerifiedKeyResetFromSettings()" type="button">
+                <span class="material-symbols-outlined">restart_alt</span>
+                <span>Reset Keys</span>
               </button>
             </div>
           </div>
@@ -1104,7 +1129,7 @@
 <div class="hidden" id="blocked-modal"></div>
 
 <div class="modal-ov hidden" id="pin-modal" style="z-index: 10000;">
-  <div class="modal" style="width: min(360px, 92vw); text-align: center; padding-bottom: 24px; border-top: 3px solid var(--primary);">
+  <div class="modal" style="width: min(380px, 92vw); text-align: center; padding-bottom: 24px; border-top: 3px solid var(--primary);">
     <div class="modal-head" style="justify-content: center; padding-top: 24px; border-bottom: none;">
       <div style="width:56px;height:56px;border-radius:50%;background:var(--surface-container-high);display:grid;place-items:center;margin:0 auto 4px auto;box-shadow:0 0 20px rgba(79,70,229,0.3)">
         <span class="material-symbols-outlined" style="font-size:28px;color:var(--primary)">lock</span>
@@ -1112,17 +1137,222 @@
     </div>
     <div class="modal-body" style="padding-top: 0;">
       <h3 id="pin-title" style="font-family: var(--font-headline); font-size: 1.25rem; font-weight: 700; margin-bottom: 4px;">Enter E2EE PIN</h3>
-      <p id="pin-desc" style="color: var(--on-surface-variant); font-size: 0.82rem; margin-bottom: 18px;">Unlock your encrypted messages.</p>
-      
-      <div class="iw" style="margin-bottom: 18px; border-radius: var(--radius-sm); background: var(--surface-container);">
+      <p id="pin-desc" style="color: var(--on-surface-variant); font-size: 0.82rem; margin-bottom: 14px;">Unlock your encrypted messages.</p>
+
+      <div class="iw" style="margin-bottom: 10px; border-radius: var(--radius-sm); background: var(--surface-container);">
         <span class="material-symbols-outlined iw-icon">key</span>
-        <input type="password" id="pin-input" placeholder="••••••" maxlength="6" inputmode="numeric" style="text-align: center; letter-spacing: 8px; font-size: 1.5rem; font-weight: 700; padding: 14px 0;" />
+        <input type="password" id="pin-input" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="off" style="text-align: center; letter-spacing: 8px; font-size: 1.5rem; font-weight: 700; padding: 14px 0;" />
       </div>
-      
-      <div style="display: flex; gap: 10px;">
-        <button class="btn-secondary" id="pin-cancel" style="flex: 1; border-radius: var(--radius-sm);">Cancel</button>
-        <button class="btn-primary" id="pin-submit" style="flex: 1; border-radius: var(--radius-sm);">Confirm</button>
+
+      <div id="pin-modal-err" class="vault-err hidden"></div>
+
+      <div style="display: flex; gap: 10px; margin-top: 12px;">
+        <button class="btn-secondary" id="pin-cancel" type="button" style="flex: 1; border-radius: var(--radius-sm);">Cancel</button>
+        <button class="btn-primary" id="pin-submit" type="button" style="flex: 1; border-radius: var(--radius-sm);">Confirm</button>
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- FULL-SCREEN KEY VAULT LOCK / SETUP / RECOVERY OVERLAY -->
+<div id="vault-lock-screen" class="vault-lock-screen hidden" role="dialog" aria-modal="true" aria-labelledby="vault-lock-title">
+  <div class="auth-bg">
+    <div class="orb orb1"></div>
+    <div class="orb orb2"></div>
+    <div class="orb orb3"></div>
+  </div>
+
+  <div class="auth-card vault-card">
+    <div class="vault-header">
+      <div class="vault-shield-badge" id="vault-shield-icon-wrap">
+        <span class="material-symbols-outlined" id="vault-shield-icon">lock</span>
+      </div>
+      <h2 id="vault-lock-title">Encrypted Vault Locked</h2>
+      <p id="vault-lock-desc">Enter your 6-digit E2EE PIN to restore your encrypted chats.</p>
+      <div class="vault-user-pill" id="vault-lock-user-pill">
+        <span class="material-symbols-outlined">account_circle</span>
+        <span id="vault-lock-user-email">user@example.com</span>
+      </div>
+    </div>
+
+    <!-- View A: Unlock with PIN -->
+    <form id="vault-view-pin" class="vault-view active" onsubmit="handleVaultPinSubmit(event)">
+      <div class="fg">
+        <label for="vault-pin-input">Security PIN</label>
+        <div class="iw">
+          <span class="material-symbols-outlined iw-icon">key</span>
+          <input type="password" id="vault-pin-input" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="off" style="text-align: center; letter-spacing: 8px; font-size: 1.45rem; font-weight: 700;" />
+        </div>
+      </div>
+      <div id="vault-pin-err" class="vault-err hidden"></div>
+      <button type="submit" class="btn-primary vault-submit-btn" id="vault-pin-submit">
+        <span class="bt">Unlock Encrypted Chats</span>
+        <span class="bl hidden"></span>
+      </button>
+      <div class="vault-links-row">
+        <button type="button" class="forgot" id="vault-btn-use-recovery" onclick="showVaultView('recovery-unlock')">Forgot PIN? Use Recovery Key</button>
+        <button type="button" class="forgot" id="vault-btn-open-reset" onclick="showVaultView('reset')">Reset Keys</button>
+      </div>
+    </form>
+
+    <!-- View B: Create / Reset 6-Digit PIN -->
+    <form id="vault-view-setup" class="vault-view hidden" onsubmit="handleVaultSetupPinSubmit(event)">
+      <div class="vault-alert warn">
+        <span class="material-symbols-outlined">warning</span>
+        <div>
+          <strong>Don't forget this PIN.</strong> ChatWave uses zero-knowledge encryption—without this PIN or a Recovery Key, your past encrypted chats cannot be recovered.
+        </div>
+      </div>
+      <div class="fg">
+        <label for="vault-setup-pin">Create 6-Digit PIN</label>
+        <div class="iw">
+          <span class="material-symbols-outlined iw-icon">pin</span>
+          <input type="password" id="vault-setup-pin" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="new-password" style="text-align: center; letter-spacing: 8px; font-size: 1.35rem; font-weight: 700;" required />
+        </div>
+      </div>
+      <div class="fg">
+        <label for="vault-setup-pin-confirm">Confirm 6-Digit PIN</label>
+        <div class="iw">
+          <span class="material-symbols-outlined iw-icon">check_circle</span>
+          <input type="password" id="vault-setup-pin-confirm" placeholder="••••••" maxlength="6" inputmode="numeric" autocomplete="new-password" style="text-align: center; letter-spacing: 8px; font-size: 1.35rem; font-weight: 700;" required />
+        </div>
+      </div>
+      <div id="vault-setup-err" class="vault-err hidden"></div>
+      <button type="submit" class="btn-primary vault-submit-btn" id="vault-setup-submit">
+        <span class="bt">Save PIN &amp; Continue</span>
+        <span class="bl hidden"></span>
+      </button>
+    </form>
+
+    <!-- View C: Recovery Key Setup / Display -->
+    <div id="vault-view-recovery-display" class="vault-view hidden">
+      <div class="vault-alert info">
+        <span class="material-symbols-outlined">vpn_key</span>
+        <div id="vault-recovery-display-hint">
+          Save this 26-character Recovery Key somewhere safe. If you ever forget your PIN, this key restores 100% of your past chats.
+        </div>
+      </div>
+      <div class="recovery-code-box" id="vault-recovery-code-box">CW-XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX</div>
+      <div class="vault-actions-row">
+        <button type="button" class="btn-secondary" id="vault-btn-copy-recovery" onclick="copyCurrentRecoveryKey()">
+          <span class="material-symbols-outlined">content_copy</span>
+          <span>Copy Key</span>
+        </button>
+        <button type="button" class="btn-secondary" id="vault-btn-download-recovery" onclick="downloadCurrentRecoveryKey()">
+          <span class="material-symbols-outlined">download</span>
+          <span>Download .txt</span>
+        </button>
+      </div>
+      <div id="vault-recovery-display-err" class="vault-err hidden"></div>
+      <button type="button" class="btn-primary vault-submit-btn" id="vault-btn-recovery-save" onclick="confirmSaveGeneratedRecoveryKey()">
+        <span class="bt">Save Recovery Key &amp; Continue</span>
+        <span class="bl hidden"></span>
+      </button>
+      <button type="button" class="btn-ghost" id="vault-btn-recovery-skip" onclick="skipGeneratedRecoveryKey()">
+        Skip for now (Can enable later in Settings)
+      </button>
+      <button type="button" class="btn-ghost hidden" id="vault-btn-recovery-cancel" onclick="cancelSettingsRecoveryKey()">
+        Cancel (Keep Existing Settings)
+      </button>
+    </div>
+
+    <!-- View D: Unlock with Recovery Key -->
+    <form id="vault-view-recovery-unlock" class="vault-view hidden" onsubmit="handleVaultRecoveryUnlockSubmit(event)">
+      <div id="vault-recovery-available-box">
+        <div class="fg">
+          <label for="vault-recovery-input">Enter 26-Character Recovery Key</label>
+          <div class="iw">
+            <span class="material-symbols-outlined iw-icon">vpn_key</span>
+            <input type="text" id="vault-recovery-input" placeholder="CW-XXXXX-XXXXX-XXXXX-XXXXX-XXXXXX" autocomplete="off" spellcheck="false" style="font-family: var(--font-mono); font-size: 0.85rem; letter-spacing: 0.05em;" />
+          </div>
+        </div>
+        <div class="vault-upload-row">
+          <input type="file" id="vault-recovery-file" accept=".txt,text/plain" class="hidden" onchange="handleRecoveryFileUpload(event)" />
+          <button type="button" class="btn-ghost btn-sm" onclick="document.getElementById('vault-recovery-file').click()">
+            <span class="material-symbols-outlined">upload_file</span>
+            <span>Load from .txt Backup File</span>
+          </button>
+        </div>
+        <div id="vault-recovery-unlock-err" class="vault-err hidden"></div>
+        <button type="submit" class="btn-primary vault-submit-btn" id="vault-recovery-unlock-submit" style="margin-top: 10px;">
+          <span class="bt">Unlock &amp; Reset PIN</span>
+          <span class="bl hidden"></span>
+        </button>
+      </div>
+
+      <div id="vault-recovery-missing-box" class="hidden">
+        <div class="vault-alert warn">
+          <span class="material-symbols-outlined">info</span>
+          <div>
+            <strong>No Recovery Key set up.</strong> You skipped creating a Recovery Key on this account. To continue chatting safely in the same conversations, verify your identity and reset your encryption keys.
+          </div>
+        </div>
+        <button type="button" class="btn-primary vault-submit-btn" onclick="showVaultView('reset')">
+          <span>Verify Identity &amp; Reset Keys</span>
+        </button>
+      </div>
+
+      <div class="vault-links-row" style="justify-content: center;">
+        <button type="button" class="forgot" onclick="showVaultView('pin')">← Back to PIN</button>
+      </div>
+    </form>
+
+    <!-- View E: Identity-Verified Key Reset -->
+    <form id="vault-view-reset" class="vault-view hidden" onsubmit="handleVaultVerifiedResetSubmit(event)">
+      <div class="vault-alert warn">
+        <span class="material-symbols-outlined">gpp_maybe</span>
+        <div>
+          <strong>Resetting encryption keys:</strong> Verify your account identity to create new keys. Older messages encrypted with your lost key remain locked on this device, while your contacts keep history and continue chatting in the same thread.
+        </div>
+      </div>
+
+      <div id="vault-reset-password-section" class="fg hidden">
+        <div class="fg-label-row">
+          <label for="vault-reset-password">Current Account Password</label>
+          <button type="button" class="forgot" onclick="sendResetPasswordForVault()">Forgot password?</button>
+        </div>
+        <div class="iw">
+          <span class="material-symbols-outlined iw-icon">lock</span>
+          <input type="password" id="vault-reset-password" placeholder="Enter your login password" autocomplete="current-password" />
+        </div>
+      </div>
+
+      <div id="vault-reset-google-section" class="hidden">
+        <p style="font-size: 0.82rem; color: var(--on-surface-variant); margin-bottom: 10px;">
+          Confirm your Google sign-in to authorize resetting your encryption keys.
+        </p>
+      </div>
+
+      <div id="vault-reset-err" class="vault-err hidden"></div>
+
+      <button type="submit" class="btn-danger vault-submit-btn" id="vault-reset-submit" style="width: 100%; display: flex; align-items: center; justify-content: center; gap: 8px;">
+        <span class="bt" id="vault-reset-submit-label">Verify &amp; Reset Encryption Keys</span>
+        <span class="bl hidden"></span>
+      </button>
+
+      <div class="vault-links-row" style="justify-content: center;">
+        <button type="button" class="forgot" id="vault-reset-back-btn" onclick="handleVaultResetBack()">← Back</button>
+      </div>
+    </form>
+
+    <!-- View F: Offline / Server Check Retry -->
+    <div id="vault-view-offline" class="vault-view hidden">
+      <div class="vault-alert warn">
+        <span class="material-symbols-outlined">cloud_off</span>
+        <div>
+          <strong>Connection required.</strong> We could not verify your encryption vault with the server. Reconnect to avoid overwriting existing encryption keys.
+        </div>
+      </div>
+      <button type="button" class="btn-primary vault-submit-btn" onclick="retryVaultServerCheck()">
+        <span>Retry Connection</span>
+      </button>
+    </div>
+
+    <div class="vault-footer">
+      <button type="button" class="btn-ghost vault-logout-btn" id="vault-lock-logout-btn" onclick="doLogout()">
+        <span class="material-symbols-outlined">logout</span>
+        <span>Log Out</span>
+      </button>
     </div>
   </div>
 </div>
