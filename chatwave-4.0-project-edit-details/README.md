@@ -131,3 +131,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 28, 2026 at 09:56 IST
     - **Git Commit**: `ff85401` (`fix(webrtc): add ICE and peer connection disconnect listeners with recovery grace period (SC-10)`)
     - **Topic**: Prevented users from becoming trapped with frozen video and ticking timers on network drop or ICE failure by attaching connection and ICE state listeners, a 5-second reconnection grace period with dual-state health verification, and offline-safe synchronous teardown with dedicated UI toasts.
+
+22. [Issue #022: Screen Share Media Tracks Not Stopped on End Fix](./e29c9b4-2026-11-28-10-17-screen-share-track-cleanup-fix.md)
+    - **File**: `e29c9b4-2026-11-28-10-17-screen-share-track-cleanup-fix.md`
+    - **Date & Time**: November 28, 2026 at 10:17 IST
+    - **Git Commit**: `e29c9b4` (`fix(webrtc): stop screen share tracks on toggle off and call cleanup (SC-11)`)
+    - **Topic**: Eliminated leaked desktop screen-capture tracks and persistent OS recording indicators by tracking `screenStream` inside the WebRTC engine, stopping all capture tracks on manual toggle off, native browser stop, hangup, and cleanup, guarding against mid-picker call cancellation and unsupported browsers, and synchronizing Call Room controls.
