@@ -4149,6 +4149,10 @@ registerCallbacks({
       toast("Contact declined the call", "err");
     } else if (reason === "timeout") {
       toast("No answer", "info");
+    } else if (reason === "disconnected") {
+      toast("Call disconnected due to network issues", "err");
+    } else if (reason === "failed") {
+      toast("Call connection failed", "err");
     } else {
       toast("Call ended", "ok");
     }

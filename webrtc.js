@@ -43,6 +43,10 @@ let dialingTimeout = null;
 let dataChannel = null;
 let activeCallChannel = null;
 
+// ── ICE & CONNECTION STATE MONITORING (SC-10) ────────────────────────
+let iceDisconnectTimer = null;
+let isTearingDownConnection = false;
+
 // ── SELF-TRANSITIONED CALL TRACKER (SC-09 REGRESSION FIX) ────────────
 const selfTransitionedCallIds = new Set();
 
@@ -181,6 +185,110 @@ async function initializeMedia(callType = "video", allowAudioFallback = false) {
   }
 }
 
+function clearDisconnectTimer() {
+  if (iceDisconnectTimer) {
+    clearTimeout(iceDisconnectTimer);
+    iceDisconnectTimer = null;
+  }
+}
+
+function handleConnectionRecovery() {
+  const connState = peerConnection?.connectionState;
+  const iceState = peerConnection?.iceConnectionState;
+  // Only cancel the grace timer when both connection and ICE states are in healthy state
+  const isHealthy = (!connState || connState === "connected") &&
+                    (!iceState || iceState === "connected" || iceState === "completed");
+  if (isHealthy && iceDisconnectTimer) {
+    console.log("[WebRTC] Peer connection re-established. Disconnect grace timer cancelled.");
+    clearDisconnectTimer();
+  }
+}
+
+function handleConnectionDisconnectPending() {
+  if (iceDisconnectTimer || isTearingDownConnection || isCallStarting || !currentCallId) return;
+  console.warn("[WebRTC] Peer connection reported disconnected. Arming 5s reconnection grace period...");
+  iceDisconnectTimer = setTimeout(() => {
+    iceDisconnectTimer = null;
+    if (!currentCallId || isTearingDownConnection) return;
+    const connState = peerConnection?.connectionState;
+    const iceState = peerConnection?.iceConnectionState;
+    const isStillDisconnected =
+      connState === "disconnected" || connState === "failed" ||
+      iceState === "disconnected" || iceState === "failed";
+    if (isStillDisconnected) {
+      console.warn("[WebRTC] Disconnect grace period expired without recovery. Tearing down call.");
+      handleConnectionTermination("disconnected");
+    }
+  }, 5000);
+}
+
+function handleConnectionTermination(reason = "disconnected") {
+  clearDisconnectTimer();
+  if (!currentCallId || isTearingDownConnection || isCallStarting) return;
+  isTearingDownConnection = true;
+  console.warn(`[WebRTC] Peer connection terminated with reason '${reason}'. Initiating teardown.`);
+
+  const callIdToEnd = currentCallId;
+  const channelToNotify = activeCallChannel;
+
+  // 1. Detach callDocListener first so our own status:"ended" write never self-triggers onCallEnded("ended")
+  if (callDocListener) {
+    callDocListener();
+    callDocListener = null;
+  }
+
+  // 2. Best-effort Supabase hangup broadcast (detached from cleanUpCall so the frame can flush)
+  if (supabase && channelToNotify) {
+    activeCallChannel = null;
+    try {
+      channelToNotify.send({
+        type: 'broadcast',
+        event: 'call-signal',
+        payload: { type: 'hangup' }
+      });
+    } catch (_) {}
+    setTimeout(() => {
+      try { channelToNotify.unsubscribe(); } catch (_) {}
+      supabase.removeChannel(channelToNotify).catch(() => {});
+    }, 300);
+  }
+
+  // 3. Fire-and-forget Firestore update (never await while offline with persistentLocalCache)
+  if (db && callIdToEnd) {
+    updateDoc(doc(db, "calls", callIdToEnd), { status: "ended" }).catch((err) => {
+      console.warn("[WebRTC] Firestore end update failed during connection teardown:", err);
+    });
+  }
+
+  // 4. Immediately tear down local media/PeerConnection and notify UI exactly once
+  cleanUpCall();
+  uiCallbacks.onCallEnded(reason);
+}
+
+function handleConnectionStateChange(state) {
+  if (!state || state === "closed" || state === "new" || isCallStarting) return;
+
+  if (state === "connected") {
+    handleConnectionRecovery();
+  } else if (state === "disconnected") {
+    handleConnectionDisconnectPending();
+  } else if (state === "failed") {
+    handleConnectionTermination("failed");
+  }
+}
+
+function handleIceConnectionStateChange(iceState) {
+  if (!iceState || iceState === "closed" || iceState === "new" || isCallStarting) return;
+
+  if (iceState === "connected" || iceState === "completed") {
+    handleConnectionRecovery();
+  } else if (iceState === "disconnected") {
+    handleConnectionDisconnectPending();
+  } else if (iceState === "failed") {
+    handleConnectionTermination("failed");
+  }
+}
+
 /**
  * Setup RTCPeerConnection and add local tracks
  */
@@ -204,6 +312,25 @@ function setupPeerConnection() {
       remoteStream.addTrack(event.track);
     }
     uiCallbacks.onRemoteStream(remoteStream);
+  };
+
+  // Listen for connection state changes (SC-10)
+  peerConnection.onconnectionstatechange = () => {
+    const state = peerConnection?.connectionState;
+    console.log(`[WebRTC] connectionState changed: ${state}`);
+    handleConnectionStateChange(state);
+  };
+
+  // Listen for ICE connection state changes (SC-10)
+  peerConnection.oniceconnectionstatechange = () => {
+    const iceState = peerConnection?.iceConnectionState;
+    console.log(`[WebRTC] iceConnectionState changed: ${iceState}`);
+    handleIceConnectionStateChange(iceState);
+  };
+
+  // Diagnostic logging for candidate errors
+  peerConnection.onicecandidateerror = (event) => {
+    console.warn(`[WebRTC] ICE candidate error: code=${event.errorCode}, text=${event.errorText}`);
   };
 }
 
@@ -778,6 +905,9 @@ export async function toggleScreenShare(enable, onStopCallback) {
  * Clean up local streams, peer connections, and listeners
  */
 export function cleanUpCall() {
+  clearDisconnectTimer();
+  isTearingDownConnection = false;
+
   if (dialingTimeout) {
     clearTimeout(dialingTimeout);
     dialingTimeout = null;
@@ -796,6 +926,11 @@ export function cleanUpCall() {
   remoteStream = null;
 
   if (peerConnection) {
+    peerConnection.onconnectionstatechange = null;
+    peerConnection.oniceconnectionstatechange = null;
+    peerConnection.onicecandidateerror = null;
+    peerConnection.ontrack = null;
+    peerConnection.ondatachannel = null;
     peerConnection.close();
     peerConnection = null;
   }
