@@ -137,3 +137,9 @@ This directory contains in-depth documentation of major architectural decisions,
     - **Date & Time**: November 28, 2026 at 10:17 IST
     - **Git Commit**: `e29c9b4` (`fix(webrtc): stop screen share tracks on toggle off and call cleanup (SC-11)`)
     - **Topic**: Eliminated leaked desktop screen-capture tracks and persistent OS recording indicators by tracking `screenStream` inside the WebRTC engine, stopping all capture tracks on manual toggle off, native browser stop, hangup, and cleanup, guarding against mid-picker call cancellation and unsupported browsers, and synchronizing Call Room controls.
+
+23. [Issue #023: E2EE Vault Lock Gate, Zero-Knowledge Recovery Key, Verified Key Reset & Per-Conversation Key Cache](./4cf63d4-2026-11-28-15-27-e2ee-vault-lock-recovery-key-and-key-continuity-fix.md)
+    - **File**: `4cf63d4-2026-11-28-15-27-e2ee-vault-lock-recovery-key-and-key-continuity-fix.md`
+    - **Date & Time**: November 28, 2026 at 15:27 IST
+    - **Git Commit**: `4cf63d4` (`fix(e2ee): enforce zero-knowledge vault lock, recovery key, verified reset, and per-conv key cache`)
+    - **Topic**: Fixed silent PIN bypass, raw ciphertext exposure, key overwrite hazards, and missing recovery options by enforcing a full-screen Key Vault Lock Screen, migrating wrapped keys to owner-only `users/{uid}/private/vault` (`v: 2` salt/IV/iterations + `deleteField()` cleanup), adding optional/rotatable Crockford Base32 Recovery Keys, identity-verified Key Reset (with Google PWA redirect resume & `publicKeyHistory` continuity), per-conversation `Map` key caching, zero-knowledge encrypted `lastMsg` previews, and updated `firestore.rules` (deployed live to `fir-chatwave-4-supa`).
