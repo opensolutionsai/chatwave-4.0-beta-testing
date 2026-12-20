@@ -1,0 +1,379 @@
+================================================================================
+CHATWAVE 4.0 — FIXED BUGS & BROWSER TESTING CHECKLIST
+================================================================================
+Branch : v4-hybrid-dev
+Remote : https://github.com/opensolutionsai/chatwave-4.0-beta-testing.git
+Project: fir-chatwave-4-supa (Firebase Auth + Firestore) + Supabase (Presence/Signaling/Storage)
+Date   : December 20, 2026
+
+BEFORE TESTING IN THE BROWSER:
+- Open TWO separate browser contexts so you have two independent accounts:
+    * Account A: Normal Chrome window
+    * Account B: Incognito Chrome window (or a second browser / phone)
+- Optional (for 3-way busy call tests): Account C on another browser profile/device.
+- Open Chrome DevTools (F12) -> Console tab to watch for errors or 401/PERMISSION_DENIED.
+- Since old test users/data were deleted manually, sign up fresh accounts first.
+
+================================================================================
+SECTION 1: CORE E2EE VAULT, PIN, RECOVERY KEY & KEY RESET (#023)
+================================================================================
+
+1. [#023] E2EE Vault Lock Gate, Recovery Key, Verified Reset & Key Continuity
+   Commit: 4cf63d4
+   Needs Browser Testing: YES
+   What was fixed:
+   - Wrong PIN + blank/Cancel submit previously bypassed login with myPrivateKey = null.
+   - Raw Base64 ciphertext appeared in chat bubbles when keys were locked.
+   - New messages silently downgraded to unencrypted plaintext when locked.
+   - Missing/empty encryptedPrivKey or stale cache could overwrite publicKey.
+   - No Recovery Key, Recovery Key rotation, or Verified Key Reset existed.
+   - Wrapped keys were stored publicly on users/{uid} instead of owner-only
+     users/{uid}/private/vault.
+   - Plaintext lastMessage was written to conversations/{convId}.
+   - Single global currentSharedKey failed on mixed-key history / chat switches.
+   - startChat() wiped lastMsg/unread on existing chats; doRegister() didn't
+     lowercase email; doGoogle() had an unmerged setDoc() race.
+
+   What to test in the browser:
+   a) New Account Signup + PIN + Recovery Key:
+      - Register Account A (also test Account B with Email/Password or Google).
+      - Verify you see the full-screen Key Vault setup asking for a 6-digit PIN.
+      - Confirm short PINs (<6 digits) or mismatched confirm PINs show an inline
+        error and do not proceed.
+      - Create a valid 6-digit PIN -> see the 26-character Crockford Base32
+        Recovery Key (CW-XXXXX-...).
+      - Test Copy Key and Download .txt buttons.
+      - Click "Save Recovery Key & Continue" on Account A.
+      - On Account B, test "Skip for now" -> verify Settings > Privacy & Security
+        shows "Not Set Up" and button "Create Recovery Key".
+   b) Messaging, Images, Voice Notes & Encrypted Previews:
+      - Start a 1:1 chat between Account A and Account B and send text, reply,
+        image, and voice note.
+      - Verify both sides decrypt everything cleanly and sidebar shows decrypted
+        last message previews (no raw Base64 gibberish).
+      - (Optional) In Firestore Console -> conversations/{convId}, confirm
+        lastMsgEncrypted is true and lastMsg is ciphertext (no plaintext lastMessage).
+      - Re-open the same contact via "New Chat" search -> confirm lastMsg and
+        chat history are preserved (no wiped preview, no duplicate chat).
+   c) Wrong PIN Lockout & Cooldown (NO Auto-Login Bypass):
+      - Log out of Account A (doLogout clears local privKey_<uid>).
+      - Log back in to Account A -> verify the full-screen Lock Screen blocks
+        access to chats.
+      - Submit a blank PIN -> confirm it shows an inline error and stays locked.
+      - Enter a wrong PIN 5 times in a row -> confirm attempts count down and a
+        15-second cooldown starts; app NEVER enters chats or shows raw keys.
+   d) Unlock with Recovery Key (including typo normalization):
+      - On the Lock Screen for Account A, click "Forgot PIN? Use Recovery Key".
+      - Paste the saved Recovery Key (try lowercase, spaces, or swapping 1->i / 0->o)
+        OR upload the downloaded .txt file.
+      - Confirm it unlocks, prompts you to set a new 6-digit PIN, and decrypts
+        100% of past chats, images, and voice notes.
+   e) Conditional Recovery Key Form (Account B where Recovery Key was skipped):
+      - Log out and back in to Account B.
+      - Click the recovery option on Lock Screen -> confirm it says "No Recovery Key
+        set up" and directs you to Verified Key Reset (no broken input form).
+   f) Rotate Recovery Key in Settings:
+      - While unlocked in Account A, go to Settings > Privacy & Security.
+      - Click "Rotate Recovery Key" -> enter current PIN -> save the new key.
+      - Log out, log back in, try the OLD Recovery Key -> confirm it FAILS.
+      - Try the NEW Recovery Key -> confirm it UNLOCKS.
+   g) Identity-Verified Key Reset (No Duplicate Contact):
+      - On Lock Screen (or Settings > Reset Keys), choose Reset Encryption Keys.
+      - Email/Password user: verify wrong password fails; correct password resets keys.
+      - Google user: verify Google re-auth popup works (or redirects cleanly and
+        resumes setup if popups are blocked).
+      - Send a new "hi" message from the reset account to the other account.
+      - Confirm the other account still sees ONLY ONE chat thread (no duplicate
+        contact), can still read older messages, and sees the subtle
+        "Encryption keys updated" pill.
+      - Confirm the reset account shows a clean locked note ("Encrypted with a
+        previous key") on old undecryptable messages instead of raw Base64 text.
+   h) Lock Screen Log Out Button:
+      - Click "Log Out" from the Lock Screen -> confirm it returns to the login
+        screen cleanly with no Console errors.
+   i) Group Chat Check:
+      - Create a group chat and send messages -> confirm group chats still work
+        normally and are not blocked by the 1:1 E2EE send guard.
+
+================================================================================
+SECTION 2: USER PRESENCE & AUTH TOKEN FIXES (UP-01 to UP-06)
+================================================================================
+
+2. [UP-01 / #006] Peer Presence Realtime Channel Leak
+   Commit: 4b13af5
+   Needs Browser Testing: YES
+   What was fixed:
+   - Replaced .unsubscribe() with supabase.removeChannel() when switching chats
+     so old peer presence channels don't leak in memory/WebSocket.
+   What to test in the browser:
+   - Open DevTools -> Network -> WS (or Console).
+   - Switch back and forth between 2–3 different chats 10+ times.
+   - Expected: Peer online/offline status still updates accurately for the active
+     chat, and there are no repeated duplicate logs or growing WebSocket errors.
+
+3. [UP-02 / #007] Duplicate Presence Listeners on Reconnection
+   Commit: d6b1949
+   Needs Browser Testing: YES
+   What was fixed:
+   - Upgraded startSupabasePresence() and stopSupabasePresence() to remove stale
+     "online-users" channels via supabase.removeChannel() before re-subscribing.
+   What to test in the browser:
+   - Open a chat with Account B.
+   - Toggle your tab visibility (switch tabs and come back) or toggle browser
+     DevTools Network Offline -> Online a few times.
+   - Expected: Presence smoothly recovers to "online" without duplicate query
+     storms in the Network tab.
+
+4. [UP-03 / #008] Multi-Tab Presence Race Condition
+   Commit: 2e823e1
+   Needs Browser Testing: YES
+   What was fixed:
+   - Closing or hiding one tab no longer overwrites is_online to false when
+     another tab/device of the same user is still actively online.
+   What to test in the browser:
+   - Open Account A in TWO browser tabs (Tab 1 and Tab 2).
+   - Open Account B in Incognito and view Account A's chat header.
+   - Close (or minimize/hide) Tab 1 while keeping Tab 2 active and visible.
+   - Expected: Account B continues to see Account A as "online".
+   - Now close/hide Tab 2 as well -> after ~3 seconds Account B sees "offline"
+     / "last seen ...".
+
+5. [UP-04 / #009] Logout RLS 401 Error (Premature Token Wipe)
+   Commit: 0bf5b9f
+   Needs Browser Testing: YES
+   What was fixed:
+   - Re-ordered logout so reportPresenceDb(false) completes while the Firebase
+     JWT is still valid, before wiping cached tokens.
+   What to test in the browser:
+   - Keep DevTools -> Console & Network tabs open on Account A.
+   - Click Log Out.
+   - Expected: Zero HTTP 401 errors on user_presence requests, and Account B
+     sees Account A go offline promptly.
+
+6. [UP-05 / #010] Stale In-Memory Presence Swallowing DB Offline CDC Event
+   Commit: b8cb47d
+   Needs Browser Testing: YES
+   What was fixed:
+   - Reconciled Postgres CDC offline updates with in-memory Phoenix presence
+     using timestamps so closing a tab clears "online" immediately instead of
+     ghosting for 15–30 seconds.
+   What to test in the browser:
+   - Have Account A online and open Account A's chat on Account B.
+   - Close Account A's tab (or log out Account A).
+   - Expected: Account B flips from "online" to "last seen ..." within a few
+     seconds (no 15–30 second stuck "online").
+
+7. [UP-06 / #011] Expired JWT on Tab Unload Beacon (sendBeaconOffline)
+   Commit: a30e19e
+   Needs Browser Testing: YES
+   What was fixed:
+   - Added cross-tab localStorage JWT sync, OS sleep/wake detection in the 25s
+     watchdog, proactive 10-minute refresh buffer, and onIdTokenChanged sync.
+   What to test in the browser:
+   - Leave Account A open (ideally past token refresh or after laptop sleep/wake)
+     and open DevTools -> Network (enable "Preserve log").
+   - Close Account A's tab or refresh the page.
+   - Expected: The keepalive POST to /rest/v1/user_presence succeeds (200/201/204,
+     NOT 401) and Account B sees Account A go offline.
+
+8. [UP-07] Skipped Intentionally
+   Needs Browser Testing: NO
+   Note: Intentionally skipped per product decision.
+
+================================================================================
+SECTION 3: WEBRTC DUAL SIGNALING & CALLING FIXES (SC-01 to SC-11)
+================================================================================
+
+9. [SC-01 / #012] Callee Supabase call-signal Envelope Mismatch
+   Commit: be7f103
+   Needs Browser Testing: YES
+   What was fixed:
+   - Fixed { payload } destructuring in acceptCall() so callee receives caller
+     hangup/signals over Supabase WebSocket in <50ms.
+   What to test in the browser:
+   - Account A calls Account B -> Account B accepts -> audio/video connects.
+   - Account A clicks Hang Up.
+   - Expected: Account B's call room closes almost instantaneously (no delay).
+
+10. [SC-02 / #013] Zombie Ringing on Caller Cancellation
+    Commit: 68a0f87
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added dual-path cancellation (Supabase broadcast + Firestore query removal
+      detection) and Service Worker notification dismissal.
+    What to test in the browser:
+    - Account A starts a call to Account B.
+    - While Account B is ringing, Account A clicks Cancel.
+    - Expected: Account B's incoming call popup and ringtone stop immediately
+      (test once with Account B tab focused, and once with tab in background to
+      confirm push notification clears too).
+
+11. [SC-03 / #014] Busy State Guard & Ongoing Call Protection
+    Commit: 533a6e3
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added busy guards (activeCallConnected, activeCallSessionId,
+      currentIncomingCallId) so a third incoming call cannot hijack or destroy
+      an active call.
+    What to test in the browser:
+    - Requires 3 accounts (A, B, C).
+    - Connect an active call between A and B.
+    - Have Account C call Account B.
+    - Expected: A and B stay connected uninterrupted; C gets "User is busy on
+      another call"; B gets a subtle toast about the missed call from C.
+
+12. [SC-04 / #015] Ghost Ringing Call on Early Cancel During ICE Gathering
+    Commit: e6103e6
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added early-abort checkpoints so cancelling during the ~2.5s ICE gathering
+      phase stops the offer from being written to Firestore/Supabase.
+    What to test in the browser:
+    - Account A starts a call to Account B and IMMEDIATELY clicks Cancel (within
+      0.5–1 second).
+    - Expected: Account B does NOT ring at all (no ghost call popup).
+
+13. [SC-05 / #016] Firestore Security Rules "busy" Call Status Mismatch
+    Commit: ad7db18
+    Needs Browser Testing: YES
+    What was fixed:
+    - Allowed "busy" status transition in firestore.rules (deployed live) and
+      handled "busy" in webrtc.js caller listener.
+    What to test in the browser:
+    - During the SC-03 3-way busy call test, keep DevTools -> Console open on
+      Account B and Account C.
+    - Expected: No Firestore PERMISSION_DENIED errors when B auto-declines C as
+      "busy", and C receives the busy message cleanly.
+
+14. [SC-06 / #017] Simultaneous Calls State Overwrite, Stale Pruning & Watchdog
+    Commit: f5b66c5
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added >45s stale ringing call pruning, recentlyBusyCallIds serialization,
+      and 45-second caller/callee ring watchdogs.
+    What to test in the browser:
+    - Test 1 (No-answer watchdog): Account A calls Account B and neither clicks
+      Accept or Decline for 45 seconds.
+      Expected: Both sides automatically dismiss ringing after ~45s and log a
+      missed call ("No answer").
+    - Test 2 (Simultaneous calls, if 3 accounts): Have A and C call B at almost
+      the same instant -> expected: B rings for only one call cleanly and the
+      other is auto-declined as busy without corrupting B's UI.
+
+15. [SC-07 / #018] AudioContext 6-Limit Hardware Exhaustion
+    Commit: c790f05
+    Needs Browser Testing: YES
+    What was fixed:
+    - Replaced per-message / per-ringtone AudioContext creation with a shared
+      singleton manager and immediate active tone cleanup.
+    What to test in the browser:
+    - In Settings > Notifications, click "Play Sound" (Test Notification Tone)
+      8–10 times in a row, and also place/cancel 2–3 calls.
+    - Expected: Sounds keep playing cleanly every time with zero
+      "AudioContext limit reached" errors in Console.
+
+16. [SC-08 / #019] Supabase Realtime WebSocket Channel Leaks
+    Commit: dcc2b02
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added safeBroadcastAndRemove() and pendingTransientChannels tracking so
+      transient signaling channels are always cleaned up on success, error, or
+      timeout.
+    What to test in the browser:
+    - Make and end/cancel 5–6 calls in a row between A and B.
+    - Expected: Calls continue connecting and hanging up quickly every time with
+      no WebSocket errors or slowdown in Console.
+
+17. [SC-09 / #020] Callee Media Permission Rejection & Camera Fallback
+    Commits: a16d593, 660dbaa, f1534bf
+    Needs Browser Testing: YES
+    What was fixed:
+    - Immediate caller notification ("media-failed") when callee denies mic/cam.
+    - Callee-only audio fallback when webcam is missing/unavailable.
+    - Guarded mid-prompt cancellation, deferred incomingCallId clearing, and
+      added selfTransitionedCallIds tracking.
+    What to test in the browser:
+    - Test 1 (Permission denied): Account A calls Account B -> Account B blocks
+      mic/camera permission in browser prompt -> clicks Accept.
+      Expected: Account A ends immediately with "Contact was unable to access
+      microphone/camera" (no endless ringing).
+    - Test 2 (Cancel mid-prompt): Account A calls Account B -> B clicks Accept
+      and leaves the browser permission prompt open -> A cancels.
+      Expected: B closes cleanly with no stuck Call Room UI.
+    - Test 3 (Audio fallback, if PC has no webcam): Video call from A to B ->
+      B joins with audio only and sees camera-off state synced properly.
+
+18. [SC-10 / #021] Missing ICE / Peer Connection Disconnect Listeners
+    Commit: ff85401
+    Needs Browser Testing: YES
+    What was fixed:
+    - Added onconnectionstatechange / oniceconnectionstatechange listeners with a
+      5-second recovery grace period, dual-state health check, isCallStarting
+      guard, and offline-safe synchronous teardown.
+    What to test in the browser:
+    - Connect an active call between Account A and Account B.
+    - Turn off Wi-Fi (or disable network) on one device/browser during the call.
+    - Expected: If network doesn't recover within ~5 seconds, the call ends
+      cleanly with a disconnect toast instead of freezing forever with a ticking
+      timer (even while offline).
+
+19. [SC-11 / #022] Screen Share Media Tracks Not Stopped on End
+    Commit: e29c9b4
+    Needs Browser Testing: YES
+    What was fixed:
+    - Tracked screenStream and stopped all tracks on toggle off, native browser
+      "Stop sharing" banner, hangup, and cleanUpCall().
+    - Guarded against call ending while screen picker is open, unsupported
+      browsers, and hid #btn-share-screen on voice-only calls.
+    What to test in the browser:
+    - Test 1 (Voice call): Start a voice call -> confirm the Share Screen button
+      is HIDDEN.
+    - Test 2 (Toggle off): Start a video call -> Share Screen -> click Share
+      Screen again to stop -> confirm browser "Sharing your screen" bar/indicator
+      disappears immediately.
+    - Test 3 (Native stop): Share Screen again -> click browser's built-in
+      "Stop sharing" button -> confirm ChatWave button turns off cleanly.
+    - Test 4 (Hang up while sharing): Share Screen -> click Hang Up -> confirm
+      browser screen-capture indicator stops immediately.
+    - Test 5 (Mid-picker hangup): Click Share Screen -> leave picker open ->
+      have the other user hang up -> select a screen -> confirm no Console error
+      and screen sharing stops immediately.
+
+================================================================================
+SECTION 4: EARLIER BASELINE BUG FIXES (#001, #002, #004)
+================================================================================
+
+20. [#001] Hybrid Auth & Supabase RLS 401 Fix
+    Commits: 69337d4, 71c06f1
+    Needs Browser Testing: YES (Quick Smoke Check)
+    What was fixed:
+    - Fixed Firebase Auth + Supabase Third-Party Auth JWT verification so
+      Supabase RLS accepts authenticated requests without 401 errors.
+    What to test in the browser:
+    - Log in and open a chat -> verify Console shows no 401 errors on
+      user_presence, image upload, or voice note upload.
+
+21. [#002] New Group Modal ReferenceError Fix
+    Commit: 7582bac
+    Needs Browser Testing: YES (Quick Smoke Check)
+    What was fixed:
+    - Declared missing newGroupPhotoURL variable in ES module strict mode.
+    What to test in the browser:
+    - Click the "+ New Group" button in the sidebar.
+    - Expected: Modal opens cleanly with zero ReferenceError in Console, and
+      you can create a group with a name and icon.
+
+22. [#004] Voice Recording Pause & Resume Fix
+    Commit: e95967e
+    Needs Browser Testing: YES (Quick Smoke Check)
+    What was fixed:
+    - Enabled non-destructive pause and resume during voice note recording using
+      MediaRecorder state methods and synced timer/waveform UI.
+    What to test in the browser:
+    - Click Mic -> speak 2s -> click Pause (timer/waveform pauses) -> click Mic
+      to Resume -> speak 2s -> preview & Send.
+    - Expected: Both parts play continuously in the sent voice note.
+
+================================================================================
+END OF CHECKLIST
+================================================================================
