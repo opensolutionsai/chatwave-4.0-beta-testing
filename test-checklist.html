@@ -1,0 +1,1062 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatWave 4.0 — Bug Fix &amp; Browser Test Checklist</title>
+  <style>
+    :root {
+      --bg: #0f131c;
+      --surface: #181b25;
+      --surface-2: #1c1f29;
+      --surface-3: #262a34;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.14);
+      --text: #dfe2ef;
+      --text-dim: #c7c4d8;
+      --muted: #918fa1;
+      --primary: #4f46e5;
+      --primary-light: #c3c0ff;
+      --secondary: #4cd7f6;
+      --green: #4edea3;
+      --green-bg: rgba(78, 222, 163, 0.14);
+      --amber: #fbbf24;
+      --amber-bg: rgba(251, 191, 36, 0.14);
+      --red: #f43f5e;
+      --red-bg: rgba(244, 63, 94, 0.14);
+      --radius: 14px;
+      --radius-sm: 9px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background:
+        radial-gradient(circle at 15% 10%, rgba(79, 70, 229, 0.16), transparent 36%),
+        radial-gradient(circle at 85% 90%, rgba(76, 215, 246, 0.1), transparent 34%),
+        var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      padding: 28px 18px 64px;
+      line-height: 1.5;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 24px 26px;
+      margin-bottom: 18px;
+      position: relative;
+      overflow: hidden;
+    }
+
+    header::before {
+      content: "";
+      position: absolute;
+      inset: 0 0 auto 0;
+      height: 2px;
+      background: linear-gradient(90deg, transparent, var(--primary-light), var(--secondary), transparent);
+    }
+
+    .top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    h1 {
+      font-size: 1.55rem;
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    h1 span { color: var(--primary-light); }
+
+    .subtitle {
+      color: var(--text-dim);
+      font-size: 0.9rem;
+      margin-top: 4px;
+    }
+
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    button {
+      font: inherit;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-3);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      font-size: 0.82rem;
+      font-weight: 600;
+      transition: all 0.15s ease;
+    }
+
+    button:hover { border-color: var(--border-strong); background: #31353f; }
+    button.primary { background: var(--primary); border-color: rgba(255,255,255,0.12); color: #fff; }
+    button.primary:hover { background: #4338ca; }
+    button.danger { color: #ffb4ab; border-color: rgba(244, 63, 94, 0.3); background: var(--red-bg); }
+    button.danger:hover { background: var(--red); color: #fff; }
+
+    .progress-wrap {
+      margin-top: 18px;
+    }
+
+    .progress-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      color: var(--text-dim);
+      margin-bottom: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .progress-bar {
+      height: 10px;
+      background: var(--surface-2);
+      border-radius: 999px;
+      overflow: hidden;
+      border: 1px solid var(--border);
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, var(--primary), var(--secondary), var(--green));
+      transition: width 0.25s ease;
+    }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .stat {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .stat strong {
+      display: block;
+      font-size: 1.15rem;
+      color: var(--text);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .tip-box {
+      background: rgba(76, 215, 246, 0.08);
+      border: 1px solid rgba(76, 215, 246, 0.24);
+      border-radius: var(--radius-sm);
+      padding: 12px 15px;
+      margin-bottom: 16px;
+      font-size: 0.84rem;
+      color: #d6f4fb;
+    }
+
+    .controls {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      margin-bottom: 18px;
+    }
+
+    .pill {
+      padding: 6px 12px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text-dim);
+    }
+
+    .pill.active {
+      background: var(--primary);
+      color: #fff;
+      border-color: var(--primary-light);
+    }
+
+    .search-input {
+      flex: 1;
+      min-width: 200px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      outline: none;
+    }
+
+    .search-input:focus { border-color: var(--primary-light); }
+
+    .section-title {
+      font-size: 1rem;
+      font-weight: 700;
+      color: var(--primary-light);
+      margin: 24px 0 10px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 6px;
+    }
+
+    .section-count {
+      font-size: 0.78rem;
+      color: var(--muted);
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 15px 16px;
+      margin-bottom: 10px;
+      display: flex;
+      gap: 14px;
+      align-items: flex-start;
+      transition: border-color 0.15s ease, opacity 0.15s ease, background 0.15s ease;
+    }
+
+    .card:hover { border-color: var(--border-strong); }
+
+    .card.checked {
+      background: rgba(78, 222, 163, 0.05);
+      border-color: rgba(78, 222, 163, 0.28);
+    }
+
+    .card.skipped {
+      opacity: 0.72;
+    }
+
+    .check-wrap {
+      padding-top: 2px;
+      flex-shrink: 0;
+    }
+
+    .check-wrap input[type="checkbox"] {
+      width: 20px;
+      height: 20px;
+      accent-color: var(--green);
+      cursor: pointer;
+    }
+
+    .card-body { flex: 1; min-width: 0; }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-bottom: 4px;
+    }
+
+    .bug-id {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.76rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(79, 70, 229, 0.22);
+      color: var(--primary-light);
+    }
+
+    .commit-hash {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.72rem;
+      color: var(--muted);
+    }
+
+    .badge {
+      font-size: 0.7rem;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.02em;
+    }
+
+    .badge.test { background: var(--green-bg); color: var(--green); }
+    .badge.devtools { background: var(--amber-bg); color: var(--amber); }
+    .badge.skip { background: rgba(145, 143, 161, 0.18); color: var(--muted); }
+
+    .card-title {
+      font-size: 0.96rem;
+      font-weight: 700;
+      color: var(--text);
+      margin-bottom: 6px;
+    }
+
+    .card.checked .card-title {
+      text-decoration: line-through;
+      color: var(--text-dim);
+    }
+
+    .detail-block {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+      font-size: 0.83rem;
+      color: var(--text-dim);
+      margin-top: 8px;
+    }
+
+    .detail-block p + p { margin-top: 6px; }
+    .detail-block strong { color: var(--text); }
+
+    .detail-block ol {
+      margin: 4px 0 0 18px;
+    }
+
+    .detail-block li { margin-bottom: 3px; }
+
+    .note-row {
+      margin-top: 9px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .note-input {
+      width: 100%;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      padding: 6px 10px;
+      font-size: 0.79rem;
+      outline: none;
+    }
+
+    .note-input:focus { border-color: var(--secondary); }
+
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--surface-3);
+      border: 1px solid var(--green);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      opacity: 0;
+      transform: translateY(10px);
+      pointer-events: none;
+      transition: all 0.2s ease;
+    }
+
+    .toast.show { opacity: 1; transform: translateY(0); }
+
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 36px 12px;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: var(--radius);
+    }
+
+    @media (max-width: 600px) {
+      body { padding: 14px 12px 48px; }
+      header { padding: 18px; }
+      .card { padding: 13px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="top-row">
+        <div>
+          <h1>ChatWave <span>4.0</span> — Bug Fix &amp; Browser Test Checklist</h1>
+          <p class="subtitle">Branch <code>v4-hybrid-dev</code> • All fixes through <code>4cf63d4</code> • Progress saves automatically in your browser</p>
+        </div>
+        <div class="header-actions">
+          <button class="primary" type="button" onclick="copyReport()">Copy Summary</button>
+          <button type="button" onclick="exportReport()">Export .txt</button>
+          <button class="danger" type="button" onclick="resetAll()">Reset Checks</button>
+        </div>
+      </div>
+
+      <div class="progress-wrap">
+        <div class="progress-meta">
+          <span id="progress-label">0 / 0 tested</span>
+          <span id="progress-pct">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
+      </div>
+
+      <div class="stats-row">
+        <div class="stat"><strong id="stat-total">0</strong>Total Fixes Listed</div>
+        <div class="stat"><strong id="stat-testable">0</strong>Browser Tests Needed</div>
+        <div class="stat"><strong id="stat-done">0</strong>Checked Off</div>
+        <div class="stat"><strong id="stat-left">0</strong>Remaining</div>
+      </div>
+    </header>
+
+    <div class="tip-box">
+      <strong>Recommended Test Setup:</strong> Open ChatWave in <strong>two browsers/windows</strong> — e.g. <strong>Chrome Normal (Account A)</strong> + <strong>Incognito Window (Account B)</strong> — with DevTools open (<code>F12</code> → <em>Console</em> &amp; <em>Network</em>). Check off each box as it passes and type any bug notes right inside the item.
+    </div>
+
+    <div class="controls">
+      <button class="pill active" data-filter="all" onclick="setFilter('all', this)">All</button>
+      <button class="pill" data-filter="remaining" onclick="setFilter('remaining', this)">Remaining</button>
+      <button class="pill" data-filter="checked" onclick="setFilter('checked', this)">Checked</button>
+      <button class="pill" data-filter="e2ee" onclick="setFilter('e2ee', this)">E2EE &amp; Vault</button>
+      <button class="pill" data-filter="presence" onclick="setFilter('presence', this)">Presence (UP)</button>
+      <button class="pill" data-filter="webrtc" onclick="setFilter('webrtc', this)">WebRTC (SC)</button>
+      <button class="pill" data-filter="core" onclick="setFilter('core', this)">Core Fixes</button>
+      <input class="search-input" id="search-input" type="search" placeholder="Search bug ID, commit, or keyword..." oninput="render()" />
+    </div>
+
+    <main id="checklist-root"></main>
+  </div>
+
+  <div class="toast" id="toast">Copied!</div>
+
+  <script>
+    const STORAGE_KEY = "chatwave_v4_test_checklist_v1";
+
+    const BUGS = [
+      // ── E2EE & ZERO-KNOWLEDGE VAULT (Issue #023 — 4cf63d4) ──
+      {
+        id: "E2EE-01",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Strict Key Vault Lock Screen & Wrong-PIN Cooldown (No Auto-Login Bypass)",
+        summary: "Fixed blank/Cancel PIN submissions bypassing loadMyPrivateKey() and letting users into #app-screen without a private key.",
+        steps: [
+          "Log in as Account A, set a 6-digit PIN, then click Log Out.",
+          "Log back into Account A so the #vault-lock-screen appears.",
+          "Click Unlock with an empty field and with 3 digits (e.g. 123).",
+          "Enter a wrong 6-digit PIN 5 times in a row."
+        ],
+        expected: "Empty/short PINs show an inline error without closing the lock screen. After 5 wrong tries, a 15s cooldown starts and you are NEVER logged into broken chats."
+      },
+      {
+        id: "E2EE-02",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Optional Crockford Base32 Recovery Key Setup (Copy / Download .txt / Skip)",
+        summary: "After creating a 6-digit PIN on a new account, shows a warning and offers a 26-char Crockford Base32 Recovery Key (CW-XXXXX-...) or Skip for now.",
+        steps: [
+          "Sign up a fresh Account A and create a 6-digit PIN.",
+          "Verify the warning explains that losing the PIN makes chats unrecoverable without a Recovery Key.",
+          "Click Copy Key and Download .txt, then click Save Recovery Key & Continue.",
+          "Optionally test a second fresh account clicking Skip for now and verify Settings → Privacy & Security shows 'Not Set Up' and Lock Screen hides the active Recovery Key form."
+        ],
+        expected: "Recovery Key copies cleanly, downloads a readable .txt backup file, and Settings badge shows 'Configured ✓' when saved (or 'Not Set Up' when skipped)."
+      },
+      {
+        id: "E2EE-03",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Unlock Chats with Recovery Key (Typo Tolerance & .txt File Upload)",
+        summary: "Allows restoring 100% of past encrypted chats when the 6-digit PIN is forgotten, normalizing lowercase/spaces/hyphens and I/L→1, O→0 typos.",
+        steps: [
+          "Send a few messages between Account A and Account B.",
+          "Log out Account A and log back in.",
+          "On the Lock Screen click 'Forgot PIN? Use Recovery Key'.",
+          "Try pasting your key in lowercase with spaces or swapping 1→i and 0→o (or upload the .txt backup file).",
+          "Set a new 6-digit PIN when prompted."
+        ],
+        expected: "Vault unlocks, prompts for a new 6-digit PIN, and ALL past messages/images/voice notes decrypt cleanly."
+      },
+      {
+        id: "E2EE-04",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Rotate Recovery Key in Settings (Invalidates Old Recovery Key)",
+        summary: "Lets users who lost their Recovery Key (but still know their PIN) generate a new Recovery Key in Settings → Privacy & Security.",
+        steps: [
+          "In Account A, open Settings → Privacy & Security → click Rotate Recovery Key.",
+          "Enter your current PIN, copy/download the NEW Recovery Key, and click Save Recovery Key & Continue.",
+          "Log out, log back in, and try unlocking with the OLD Recovery Key first.",
+          "Then unlock with the NEW Recovery Key."
+        ],
+        expected: "OLD Recovery Key is rejected; NEW Recovery Key unlocks all past chats intact without losing history."
+      },
+      {
+        id: "E2EE-05",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Identity-Verified Key Reset (Same Chat Thread, Peer Keeps History, No Raw Ciphertext)",
+        summary: "If both PIN and Recovery Key are lost, users re-authenticate (current password or Google popup/PWA redirect fallback). Old public key moves to publicKeyHistory.",
+        steps: [
+          "Exchange messages between Account A and Account B.",
+          "Log out Account A, log back in, click Reset Keys on the Lock Screen.",
+          "Verify identity using current password (Email/Password) or Google popup.",
+          "Create a new 6-digit PIN and finish setup.",
+          "Open the chat with Account B on BOTH sides and send 'hi' from Account A."
+        ],
+        expected: "On Account A, older messages show a clean locked note ('Encrypted with a previous key') instead of raw Base64 text, and 'hi' works in the SAME chat thread. On Account B, there is NO duplicate contact/chat, old messages remain readable, new 'hi' decrypts, and a subtle 'Encryption keys updated' pill appears."
+      },
+      {
+        id: "E2EE-06",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "devtools",
+        title: "Owner-Only Private Vault (users/{uid}/private/vault) & Live Rules",
+        summary: "Moved encryptedPrivKey & recoveryEncryptedPrivKey out of public users/{uid} into owner-only users/{uid}/private/vault (rules deployed live to fir-chatwave-4-supa).",
+        steps: [
+          "Open Firebase Console → Firestore Database while signed into Account A and B.",
+          "Inspect users/{uidA}: confirm encryptedPrivKey is NOT present.",
+          "Inspect users/{uidA}/private/vault: confirm v: 2, encryptedPrivKey, and (if saved) recoveryEncryptedPrivKey exist.",
+          "In Browser Console for Account B, confirm reading Account A's /users/{uidA}/private/vault fails with PERMISSION_DENIED (if tested)."
+        ],
+        expected: "Wrapped private key blobs are isolated strictly to the account owner with no PERMISSION_DENIED errors for normal app use."
+      },
+      {
+        id: "E2EE-07",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Zero-Knowledge Encrypted lastMsg Previews & Plaintext-Send Guard",
+        summary: "Encrypts 1:1 lastMsg preview via encryptFieldWithIv() (removes plaintext lastMessage), decrypts in sidebar, and blocks sending plaintext when 1:1 E2EE keys are locked (groups unaffected).",
+        steps: [
+          "Send a unique text message (e.g. 'secret-check-123') from Account A to Account B.",
+          "Check the sidebar preview on both accounts: should show decrypted 'secret-check-123'.",
+          "In Firestore Console → conversations/{convId}, confirm lastMsg is encrypted ciphertext, lastMsgEncrypted is true, and plaintext lastMessage is gone.",
+          "Verify a Group Chat still sends and displays messages normally."
+        ],
+        expected: "Sidebar shows readable preview when unlocked; Firestore stores zero plaintext snippet for 1:1 E2EE chats; group chats remain unaffected."
+      },
+      {
+        id: "E2EE-08",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "test",
+        title: "Full Logout Cleanup & startChat() Metadata Preservation",
+        summary: "doLogout() removes privKey_<uid> & privKeysHistory_<uid> and clears in-memory key caches. startChat() unhides existing conversations without wiping lastMsg/unread.",
+        steps: [
+          "Open DevTools → Application → Local Storage on Account A and confirm privKey_<uid> exists.",
+          "Click Log Out (or Lock Screen Log Out button).",
+          "Confirm privKey_<uid> is removed and logging back in prompts for the PIN.",
+          "Re-open an existing chat via New Conversation → search Account B's email → click Chat."
+        ],
+        expected: "Logout wipes local private keys cleanly. Re-opening an existing chat via New Conversation keeps its existing lastMsg and unread state."
+      },
+      {
+        id: "E2EE-09",
+        category: "e2ee",
+        commit: "4cf63d4",
+        browserTest: "devtools",
+        title: "Confirmed Server-Read Guard (getDocFromServer) & Offline Lock Safety",
+        summary: "Prevents brand-new keypair generation when offline or on stale IndexedDB cache; shows Connection Required screen if no local key and server unreachable.",
+        steps: [
+          "Log out Account A (clears local key).",
+          "In DevTools → Network, switch to Offline (or test after clearing site data offline).",
+          "Reload/attempt login with no local key."
+        ],
+        expected: "Shows 'Connection Required — Retry Connection' instead of generating a new keypair and overwriting your cloud publicKey."
+      },
+
+      // ── USER PRESENCE (UP-01 to UP-07) ──
+      {
+        id: "UP-01",
+        category: "presence",
+        commit: "4b13af5",
+        browserTest: "devtools",
+        title: "Realtime Channel Leak in listenPeerSupabasePresence",
+        summary: "Replaced incomplete .unsubscribe() with supabase.removeChannel() when switching chats.",
+        steps: [
+          "Open Account A with DevTools → Network → WS filter.",
+          "Switch back and forth between 2–3 chats (or open/close a chat) 10+ times.",
+          "Check Console for channel accumulation or memory warnings."
+        ],
+        expected: "Old peer presence channels are cleanly removed on every chat switch; peer online/offline status continues updating accurately."
+      },
+      {
+        id: "UP-02",
+        category: "presence",
+        commit: "d6b1949",
+        browserTest: "devtools",
+        title: "Duplicate Presence Listeners on Reconnection",
+        summary: "startSupabasePresence() & stopSupabasePresence() remove stale 'online-users' channel instances via supabase.removeChannel().",
+        steps: [
+          "Open Account A with DevTools → Network.",
+          "Toggle browser Offline for 3 seconds, then back Online (repeat 2–3 times).",
+          "Watch Account B's view of Account A's online status and DevTools Console."
+        ],
+        expected: "Presence reconnects cleanly without duplicate listener events or repeated query storms."
+      },
+      {
+        id: "UP-03",
+        category: "presence",
+        commit: "2e823e1",
+        browserTest: "test",
+        title: "Multi-Tab Presence Race Overwriting is_online to false",
+        summary: "Tracks active sessions via Supabase Realtime presenceState and cross-tab localStorage so closing/hiding one tab doesn't mark you offline while another tab is active.",
+        steps: [
+          "Open Account A in TWO browser tabs (Tab 1 & Tab 2).",
+          "Open Account B (Incognito) and look at Account A's chat header (should say 'online').",
+          "Close or minimize Tab 2 while keeping Tab 1 visible."
+        ],
+        expected: "Account A stays 'online' on Account B because Tab 1 is still active. Only goes 'last seen ...' when ALL tabs are hidden/closed."
+      },
+      {
+        id: "UP-04",
+        category: "presence",
+        commit: "0bf5b9f",
+        browserTest: "devtools",
+        title: "Logout RLS 401 Error (Token Wiped Before Presence Offline Write)",
+        summary: "Awaits reportPresenceDb(false) before clearing Firebase Auth token & credentials during logout.",
+        steps: [
+          "Keep DevTools → Network & Console open on Account A.",
+          "Click Log Out.",
+          "Look at Network requests to Supabase /rest/v1/user_presence."
+        ],
+        expected: "Zero HTTP 401 Unauthorized errors during logout; Account B immediately sees Account A go offline."
+      },
+      {
+        id: "UP-05",
+        category: "presence",
+        commit: "b8cb47d",
+        browserTest: "test",
+        title: "Stale In-Memory Presence Swallowing Postgres CDC Offline Events",
+        summary: "Reconciles Postgres CDC offline updates against Phoenix in-memory presence timestamps to eliminate 15–30s offline ghosting.",
+        steps: [
+          "Have Account A and Account B open in each other's chat (both 'online').",
+          "Close Account A's tab (or switch away for >3s).",
+          "Time how quickly Account B switches from 'online' to 'last seen'."
+        ],
+        expected: "Account B updates promptly (within a few seconds after the 3s tab-hide grace) instead of staying stuck 'online' for 15–30s."
+      },
+      {
+        id: "UP-06",
+        category: "presence",
+        commit: "a30e19e",
+        browserTest: "devtools",
+        title: "Expired JWT on Unload Beacon (Cross-Tab Token Sync & Sleep Detection)",
+        summary: "Shares fresh Firebase JWT via localStorage (cw_jwt_<uid>), adds 10m expiry buffer, onIdTokenChanged sync, and >35s sleep/wake detection.",
+        steps: [
+          "Open DevTools → Application → Local Storage and verify cw_jwt_<uid> is populated with a token & future exp.",
+          "Close the tab while DevTools Network (Preserve log) or Supabase logs are checked (if testing after long idle/sleep)."
+        ],
+        expected: "Unload keepalive beacon includes a valid Authorization Bearer token and does not fail with 401."
+      },
+      {
+        id: "UP-07",
+        category: "presence",
+        commit: "—",
+        browserTest: "skip",
+        title: "Presence Audit Item UP-07 (Skipped Intentionally)",
+        summary: "Intentionally skipped per user product decision during the presence audit.",
+        steps: ["No testing needed — skipped by design."],
+        expected: "N/A"
+      },
+
+      // ── WEBRTC DUAL SIGNALING & MEDIA (SC-01 to SC-11) ──
+      {
+        id: "SC-01",
+        category: "webrtc",
+        commit: "be7f103",
+        browserTest: "test",
+        title: "Callee Supabase call-signal Event Envelope Mismatch",
+        summary: "Fixed payload destructuring ({ payload }) in acceptCall() for <50ms call teardown over Supabase WebSocket.",
+        steps: [
+          "Start a Voice or Video call from Account A to Account B.",
+          "Accept the call on Account B so both are connected.",
+          "Click Hang Up on Account A."
+        ],
+        expected: "Account B's call screen closes almost instantaneously (<1 second) instead of lingering."
+      },
+      {
+        id: "SC-02",
+        category: "webrtc",
+        commit: "68a0f87",
+        browserTest: "test",
+        title: "Zombie Ringing on Caller Cancellation (Dual-Path + SW Dismiss)",
+        summary: "Sends cancellation via both Firestore removal & Supabase user-call broadcast, and dismisses background SW notifications.",
+        steps: [
+          "Start a call from Account A to Account B so Account B starts ringing.",
+          "Before Account B answers, click Cancel (red phone button) on Account A."
+        ],
+        expected: "Account B stops ringing immediately and the incoming call overlay (and notification, if backgrounded) disappears cleanly."
+      },
+      {
+        id: "SC-03",
+        category: "webrtc",
+        commit: "533a6e3",
+        browserTest: "test",
+        title: "Busy State Guard Protecting Active Calls from 3rd Incoming Call",
+        summary: "Guards incoming call UI with activeCallConnected, activeCallSessionId, and currentIncomingCallId; auto-declines with 'busy'.",
+        steps: [
+          "Connect an active call between Account A and Account B.",
+          "Using a 3rd account (Account C, optional), call Account B while Account B is already in the call."
+        ],
+        expected: "Account B's ongoing call is NOT disrupted/hijacked; Account C immediately sees 'User is busy on another call'."
+      },
+      {
+        id: "SC-04",
+        category: "webrtc",
+        commit: "e6103e6",
+        browserTest: "test",
+        title: "Ghost Ringing Call on Early Cancel During 2.5s ICE Gathering",
+        summary: "Added early-abort cancellation checkpoints inside ICE gathering before writing the offer to Firestore/Supabase.",
+        steps: [
+          "On Account A, click Voice/Video Call and immediately click Cancel within 0.5–1 second.",
+          "Watch Account B."
+        ],
+        expected: "Account B does NOT start ringing after Account A already cancelled."
+      },
+      {
+        id: "SC-05",
+        category: "webrtc",
+        commit: "ad7db18",
+        browserTest: "devtools",
+        title: "Firestore Rules Allow 'busy' Call Status Transition",
+        summary: "Updated firestore.rules (live on fir-chatwave-4-supa) and webrtc.js to authorize callee 'busy' status.",
+        steps: [
+          "During the SC-03 busy-call test, check DevTools Console on Account B."
+        ],
+        expected: "No PERMISSION_DENIED errors when auto-declining a call with status: 'busy'."
+      },
+      {
+        id: "SC-06",
+        category: "webrtc",
+        commit: "f5b66c5",
+        browserTest: "test",
+        title: "Simultaneous Calls, >45s Stale Pruning & 45s Ring Watchdogs",
+        summary: "Prunes stale ringing calls >45s old, serializes busy call IDs, and adds synchronized 45s caller/callee ring timeouts.",
+        steps: [
+          "Call Account B from Account A and let it ring without answering for 45 seconds."
+        ],
+        expected: "Both sides automatically stop ringing after ~45s, record a missed call bubble in chat, and show 'No answer' / 'Missed call'."
+      },
+      {
+        id: "SC-07",
+        category: "webrtc",
+        commit: "c790f05",
+        browserTest: "devtools",
+        title: "AudioContext 6-Limit Hardware Exhaustion Fix",
+        summary: "Uses a single shared singleton AudioContext for message chimes and synthetic ringtones with node cleanup.",
+        steps: [
+          "Play the test notification tone in Settings 8–10 times (or trigger 8+ message chimes/ringtones in a row).",
+          "Check DevTools Console."
+        ],
+        expected: "No 'The number of hardware contexts provided (6) is greater than or equal to the maximum bound' errors; sound continues playing."
+      },
+      {
+        id: "SC-08",
+        category: "webrtc",
+        commit: "dcc2b02",
+        browserTest: "devtools",
+        title: "Supabase Transient Broadcast Channel Leaks",
+        summary: "Added safeBroadcastAndRemove() and pendingTransientChannels cleanup across SUBSCRIBED, error, timeout, and close states.",
+        steps: [
+          "Place, cancel, decline, and hang up 5–6 calls in one session while watching DevTools Console."
+        ],
+        expected: "Zero WebSocket channel leak warnings or degraded signaling latency after repeated calls."
+      },
+      {
+        id: "SC-09",
+        category: "webrtc",
+        commit: "a16d593 / 660dbaa / f1534bf",
+        browserTest: "test",
+        title: "Callee Media Permission Rejection, Audio Fallback & Self-Transition Tracking",
+        summary: "Notifies caller immediately with reason: 'media-failed' on mic/cam denial, supports camera-less audio fallback, handles mid-prompt cancel, and prevents false query-removal cancels.",
+        steps: [
+          "Test 1: Block mic/camera permission on Account B, then accept a call from Account A.",
+          "Test 2: On a device without a webcam (or disabled camera), accept a Video call.",
+          "Test 3: Allow permissions normally, accept and decline calls back-to-back."
+        ],
+        expected: "Caller immediately ends with 'Contact was unable to access microphone/camera' when denied; audio-only fallback shows muted camera UI without crashing; no false 'Call cancelled by caller' toast on accept/decline."
+      },
+      {
+        id: "SC-10",
+        category: "webrtc",
+        commit: "ff85401",
+        browserTest: "test",
+        title: "ICE / Peer Connection Disconnect Listeners (5s Grace & Offline Teardown)",
+        summary: "Adds onconnectionstatechange / oniceconnectionstatechange with a 5s reconnection grace period and offline-safe synchronous teardown.",
+        steps: [
+          "Connect a call between Account A and Account B.",
+          "Toggle Network Offline on Account A for 7+ seconds (DevTools → Network → Offline or turn off Wi-Fi).",
+          "Wait 5–10 seconds and watch the call room."
+        ],
+        expected: "After the ~5s grace period, the call tears down cleanly with a disconnect/failed toast instead of freezing forever with a ticking timer."
+      },
+      {
+        id: "SC-11",
+        category: "webrtc",
+        commit: "e29c9b4",
+        browserTest: "test",
+        title: "Screen Share Track Cleanup & Hidden Button on Voice Calls",
+        summary: "Stops all screenStream tracks on toggle-off, browser 'Stop sharing', hangup, and cleanup; hides #btn-share-screen on voice calls; guards mid-picker cancellation.",
+        steps: [
+          "Start a Voice call and confirm the Screen Share button is hidden.",
+          "Start a Video call, click Share Screen, pick a window/tab, then click Share Screen again to stop.",
+          "Start sharing again and click Hang Up (or the browser's native 'Stop sharing' bar)."
+        ],
+        expected: "The browser's 'Sharing your screen' indicator disappears immediately in every stop path."
+      },
+
+      // ── EARLIER CORE FIXES (#001 – #004) ──
+      {
+        id: "CORE-01",
+        category: "core",
+        commit: "69337d4 / 71c06f1",
+        browserTest: "devtools",
+        title: "Hybrid Auth & Supabase RLS Integration",
+        summary: "Cryptographic Firebase JWT verification for Supabase RLS, eliminating 401 errors on user_presence and storage.",
+        steps: [
+          "Sign in on Account A, send an image and a voice note, and check DevTools → Network."
+        ],
+        expected: "Supabase user_presence upserts and storage uploads succeed with 200/201 (no 401 RLS errors)."
+      },
+      {
+        id: "CORE-02",
+        category: "core",
+        commit: "7582bac",
+        browserTest: "test",
+        title: "New Group Modal ReferenceError Fix (newGroupPhotoURL)",
+        summary: "Declared missing newGroupPhotoURL variable in ES module strict mode so creating a group works cleanly.",
+        steps: [
+          "Click the New Group button, add a name + Account B, and create the group."
+        ],
+        expected: "Modal opens with no console ReferenceError and creates the group chat cleanly."
+      },
+      {
+        id: "CORE-03",
+        category: "core",
+        commit: "b38ac48",
+        browserTest: "test",
+        title: "End-to-End Encrypted Voice Messaging (7-Day Auto-Purge)",
+        summary: "Client-side AES-GCM encrypted voice notes with waveform bar, speed controls (1x/1.5x/2x), and seek bar.",
+        steps: [
+          "In a 1:1 chat between Account A and Account B, record and send a voice note.",
+          "Play it on Account B, test seek bar and 1.5x / 2x speed pill."
+        ],
+        expected: "Voice note uploads encrypted (.bin), decrypts cleanly, and plays with working seek and speed controls."
+      },
+      {
+        id: "CORE-04",
+        category: "core",
+        commit: "e95967e",
+        browserTest: "test",
+        title: "Voice Recording Pause & Resume Support",
+        summary: "Non-destructive MediaRecorder pause/resume with synchronized timer & waveform state.",
+        steps: [
+          "Click the mic button, speak for 2s, click Pause, wait 2s, click Resume, speak 2s more, then Send.",
+          "Play the received voice note."
+        ],
+        expected: "Audio plays smoothly combining both spoken segments without the paused silence."
+      }
+    ];
+
+    const SECTIONS = [
+      { key: "e2ee", title: "E2EE Vault, Lock Gate & Recovery (Issue #023)" },
+      { key: "presence", title: "User Presence Fixes (UP-01 – UP-07)" },
+      { key: "webrtc", title: "WebRTC Dual Signaling & Media (SC-01 – SC-11)" },
+      { key: "core", title: "Earlier Core Fixes (#001 – #004)" }
+    ];
+
+    let currentFilter = "all";
+    let state = loadState();
+
+    function loadState() {
+      try {
+        return JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+      } catch {
+        return {};
+      }
+    }
+
+    function saveState() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      } catch {}
+    }
+
+    function esc(str) {
+      return String(str || "").replace(/[&<>"']/g, m => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[m]));
+    }
+
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      setTimeout(() => el.classList.remove("show"), 2200);
+    }
+
+    function toggleCheck(id, checked) {
+      state[id] = { ...(state[id] || {}), checked };
+      saveState();
+      render();
+    }
+
+    function updateNote(id, note) {
+      state[id] = { ...(state[id] || {}), note };
+      saveState();
+    }
+
+    function setFilter(filter, btn) {
+      currentFilter = filter;
+      document.querySelectorAll(".pill").forEach(p => p.classList.remove("active"));
+      btn.classList.add("active");
+      render();
+    }
+
+    function resetAll() {
+      if (!confirm("Reset all checkboxes and notes in this checklist?")) return;
+      state = {};
+      saveState();
+      render();
+      showToast("Checklist reset");
+    }
+
+    function buildReportText() {
+      const testable = BUGS.filter(b => b.browserTest !== "skip");
+      const done = testable.filter(b => state[b.id]?.checked).length;
+      const lines = [
+        "ChatWave 4.0 — Browser Test Checklist Report",
+        `Generated: ${new Date().toLocaleString()}`,
+        `Progress: ${done} / ${testable.length} tested`,
+        ""
+      ];
+      for (const b of BUGS) {
+        const mark = b.browserTest === "skip" ? "[SKIP]" : (state[b.id]?.checked ? "[PASS]" : "[    ]");
+        const note = state[b.id]?.note ? ` | Note: ${state[b.id].note}` : "";
+        lines.push(`${mark} ${b.id} (${b.commit}) — ${b.title}${note}`);
+      }
+      return lines.join("\n");
+    }
+
+    async function copyReport() {
+      try {
+        await navigator.clipboard.writeText(buildReportText());
+        showToast("Summary copied to clipboard!");
+      } catch {
+        showToast("Could not copy automatically — use Export .txt");
+      }
+    }
+
+    function exportReport() {
+      const blob = new Blob([buildReportText()], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "chatwave-4-test-report.txt";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast("Exported chatwave-4-test-report.txt");
+    }
+
+    function render() {
+      const q = (document.getElementById("search-input")?.value || "").trim().toLowerCase();
+      const root = document.getElementById("checklist-root");
+
+      const testable = BUGS.filter(b => b.browserTest !== "skip");
+      const doneCount = testable.filter(b => state[b.id]?.checked).length;
+      const pct = testable.length ? Math.round((doneCount / testable.length) * 100) : 0;
+
+      document.getElementById("stat-total").textContent = BUGS.length;
+      document.getElementById("stat-testable").textContent = testable.length;
+      document.getElementById("stat-done").textContent = doneCount;
+      document.getElementById("stat-left").textContent = testable.length - doneCount;
+      document.getElementById("progress-label").textContent = `${doneCount} / ${testable.length} browser tests checked`;
+      document.getElementById("progress-pct").textContent = `${pct}%`;
+      document.getElementById("progress-fill").style.width = `${pct}%`;
+
+      let html = "";
+      let totalShown = 0;
+
+      for (const sec of SECTIONS) {
+        const items = BUGS.filter(b => {
+          if (b.category !== sec.key) return false;
+          const isChecked = Boolean(state[b.id]?.checked);
+          if (currentFilter === "remaining" && (isChecked || b.browserTest === "skip")) return false;
+          if (currentFilter === "checked" && !isChecked) return false;
+          if (["e2ee", "presence", "webrtc", "core"].includes(currentFilter) && b.category !== currentFilter) return false;
+          if (q) {
+            const hay = `${b.id} ${b.commit} ${b.title} ${b.summary} ${b.steps.join(" ")} ${b.expected}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (!items.length) continue;
+        totalShown += items.length;
+
+        const secTestable = BUGS.filter(b => b.category === sec.key && b.browserTest !== "skip");
+        const secDone = secTestable.filter(b => state[b.id]?.checked).length;
+
+        html += `<div class="section-title"><span>${esc(sec.title)}</span><span class="section-count">${secDone} / ${secTestable.length} done</span></div>`;
+
+        for (const b of items) {
+          const isChecked = Boolean(state[b.id]?.checked);
+          const noteVal = state[b.id]?.note || "";
+          const badgeClass = b.browserTest === "test" ? "test" : (b.browserTest === "devtools" ? "devtools" : "skip");
+          const badgeLabel = b.browserTest === "test" ? "Browser Test Needed" : (b.browserTest === "devtools" ? "Browser + DevTools" : "Skipped");
+
+          html += `
+            <article class="card ${isChecked ? "checked" : ""} ${b.browserTest === "skip" ? "skipped" : ""}">
+              <div class="check-wrap">
+                <input type="checkbox" ${isChecked ? "checked" : ""} ${b.browserTest === "skip" ? "disabled" : ""} onchange="toggleCheck('${esc(b.id)}', this.checked)" aria-label="Mark ${esc(b.id)} tested" />
+              </div>
+              <div class="card-body">
+                <div class="card-head">
+                  <span class="bug-id">${esc(b.id)}</span>
+                  <span class="commit-hash">${esc(b.commit)}</span>
+                  <span class="badge ${badgeClass}">${badgeLabel}</span>
+                </div>
+                <div class="card-title">${esc(b.title)}</div>
+                <div style="font-size:0.84rem;color:var(--text-dim);">${esc(b.summary)}</div>
+                ${b.browserTest !== "skip" ? `
+                  <div class="detail-block">
+                    <p><strong>What to test:</strong></p>
+                    <ol>${b.steps.map(s => `<li>${esc(s)}</li>`).join("")}</ol>
+                    <p style="margin-top:8px;"><strong>Expected:</strong> ${esc(b.expected)}</p>
+                  </div>
+                  <div class="note-row">
+                    <input class="note-input" type="text" value="${esc(noteVal)}" placeholder="Add test note or issue found..." oninput="updateNote('${esc(b.id)}', this.value)" />
+                  </div>
+                ` : ""}
+              </div>
+            </article>
+          `;
+        }
+      }
+
+      root.innerHTML = totalShown ? html : `<div class="empty">No items match your current filter or search.</div>`;
+    }
+
+    render();
+  </script>
+</body>
+</html>
