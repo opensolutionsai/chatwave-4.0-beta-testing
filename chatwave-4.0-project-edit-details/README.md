@@ -6,6 +6,8 @@ This directory contains in-depth documentation of major architectural decisions,
 
 ### Index of Records
 
+**[Firebase and Supabase Realtime JWT exchange](./realtime-jwt-exchange.md)** · [Run the hosted exchange test](https://opensolutionsai.github.io/chatwave-4.0-beta-testing/?test=jwt) · Browser acceptance checks, token lifecycle, troubleshooting, deployment and rollback.
+
 1. [Issue #001: Hybrid Auth & Supabase RLS Fix](./69337d4-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md)
    - **File**: `69337d4-2026-11-13-17-25-hybrid-auth-and-supabase-rls-fix.md`
    - **Date & Time**: November 13, 2026 at 17:25 IST

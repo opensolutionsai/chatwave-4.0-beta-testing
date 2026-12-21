@@ -1,0 +1,3 @@
+[functions.realtime-token]
+# The handler validates Firebase JWTs against Google's public keys.
+verify_jwt = false

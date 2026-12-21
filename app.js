@@ -2,6 +2,7 @@ import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/fireba
 import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, onAuthStateChanged, onIdTokenChanged, sendEmailVerification, sendPasswordResetEmail, updateProfile, GoogleAuthProvider, signInWithPopup, deleteUser, EmailAuthProvider, reauthenticateWithCredential, reauthenticateWithPopup, reauthenticateWithRedirect, getRedirectResult } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { initializeFirestore, persistentLocalCache, doc, setDoc, getDoc, getDocFromServer, getDocs, updateDoc, deleteDoc, deleteField, collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp, writeBatch, limit, Timestamp, increment, arrayUnion, arrayRemove } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+import { createRealtimeAuth, usable } from "./realtime-auth.js";
 import {
   initWebRTC,
   startCall as startWebRTCCall,
@@ -57,7 +58,7 @@ function isTokenFresh(token, bufferMs = 10 * 60 * 1000) {
 }
 
 function saveTokenLocally(uid, token) {
-  if (!uid || !token) return;
+  if (auth.currentUser?.uid !== uid || !usable(token, uid)) return;
   cachedFirebaseToken = token;
   cachedTokenExpMs = parseJwtExpMs(token);
   try {
@@ -70,7 +71,7 @@ function saveTokenLocally(uid, token) {
 
 function getSynchronousToken(uid) {
   // 1. If in-memory token is valid (with 30s grace buffer), use it
-  if (cachedFirebaseToken && cachedTokenExpMs > (Date.now() + 30000)) {
+  if (usable(cachedFirebaseToken, uid)) {
     return cachedFirebaseToken;
   }
   // 2. Try loading from cross-tab localStorage (another tab might have refreshed it)
@@ -79,7 +80,7 @@ function getSynchronousToken(uid) {
       const raw = localStorage.getItem(`cw_jwt_${uid}`);
       if (raw) {
         const parsed = JSON.parse(raw);
-        if (parsed.token && parsed.exp > (Date.now() + 30000)) {
+        if (usable(parsed.token, uid)) {
           cachedFirebaseToken = parsed.token;
           cachedTokenExpMs = parsed.exp;
           return cachedFirebaseToken;
@@ -87,8 +88,7 @@ function getSynchronousToken(uid) {
       }
     } catch {}
   }
-  // 3. Fallback to cachedFirebaseToken
-  return cachedFirebaseToken;
+  return null;
 }
 
 async function getFirebaseToken(forceRefresh = false) {
@@ -99,7 +99,8 @@ async function getFirebaseToken(forceRefresh = false) {
   }
 
   // If not forcing refresh and in-memory token has >= 5 minutes remaining, reuse
-  if (!forceRefresh && cachedFirebaseToken && isTokenFresh(cachedFirebaseToken, 5 * 60 * 1000)) {
+  const user = auth.currentUser;
+  if (!forceRefresh && usable(cachedFirebaseToken, user.uid, 300)) {
     return cachedFirebaseToken;
   }
 
@@ -112,16 +113,18 @@ async function getFirebaseToken(forceRefresh = false) {
   }
 
   try {
-    const token = await auth.currentUser.getIdToken(forceRefresh);
-    saveTokenLocally(auth.currentUser.uid, token);
+    const token = await user.getIdToken(forceRefresh);
+    if (auth.currentUser !== user || !usable(token, user.uid)) return null;
+    saveTokenLocally(user.uid, token);
     return token;
   } catch (err) {
     console.warn("Could not retrieve Firebase ID token:", err);
-    return cachedFirebaseToken;
+    return auth.currentUser === user ? getSynchronousToken(user.uid) : null;
   }
 }
 
-const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+// Storage and REST policies require the original Firebase audience.
+const firebaseApi = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     persistSession: false,
     autoRefreshToken: false,
@@ -131,8 +134,102 @@ const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   }
 });
 
-// Initialize WebRTC engine with Firestore and Supabase instances
+// Opt-in smoke test for existing users who would otherwise bypass the exchange.
+// Never show raw errors, credentials, channel names, or user identifiers.
+const testExchange = new URLSearchParams(location.search).get("test") === "jwt";
+const testResults = new Map();
+function reportTest(step, status) {
+  if (!testExchange || !currentUser) return;
+  let panel = document.getElementById("jwt-test-status");
+  if (!panel) {
+    panel = document.createElement("output");
+    panel.id = "jwt-test-status";
+    panel.style.cssText = "position:fixed;bottom:5rem;right:1rem;z-index:9999;padding:12px 16px;background:#101827;color:#fff;border:1px solid #818cf8;border-radius:10px;font:14px/1.6 system-ui;white-space:pre-line;pointer-events:none";
+    document.body.append(panel);
+  }
+  testResults.set(step, status);
+  panel.textContent = ["ChatWave JWT test", ...Array.from(testResults, pair => pair.join(" · "))].join("\n");
+}
+
+const realtimeAuth = createRealtimeAuth({
+  forceExchange: testExchange,
+  current: () => auth.currentUser,
+  firebaseToken: () => getFirebaseToken(false),
+  get storage() { try { return testExchange ? null : window.sessionStorage; } catch { return null; } },
+  async exchange(raw) {
+    const session = auth.currentUser;
+    reportTest("Exchange", "Requesting");
+    const response = await fetch(SUPABASE_URL + "/functions/v1/realtime-token", {
+      method: "POST",
+      headers: { apikey: SUPABASE_ANON_KEY, Authorization: "Bearer " + raw },
+      signal: AbortSignal.timeout(12000),
+      cache: "no-store"
+    });
+    if (session === auth.currentUser) reportTest("Exchange", "HTTP " + response.status);
+    if (!response.ok) throw Error("Realtime authentication failed (" + response.status + ")");
+    return (await response.json()).access_token;
+  }
+});
+// Never join as anon while the vault is locked or the exchange is unavailable.
+let supabase = null;
+let realtimeTimer;
 initWebRTC({ db, supabase });
+
+function resetRealtime() {
+  testResults.clear();
+  document.getElementById("jwt-test-status")?.remove();
+  clearInterval(realtimeTimer);
+  realtimeAuth.clear();
+  if (!supabase) return;
+  const previous = supabase;
+  presenceChannel = null;
+  incomingUserCallChannel = null;
+  isSubscribing = false;
+  supabase = null;
+  initWebRTC({ db, supabase });
+  previous.removeAllChannels().catch(() => {}).finally(() => previous.realtime.disconnect());
+}
+
+function connectRealtime(user, seq) {
+  let applied, busy = false, warned = false;
+  const active = () => seq === activeAuthSessionSeq && auth.currentUser === user;
+  async function sync() {
+    if (!active() || busy || !navigator.onLine) return;
+    busy = true;
+    try {
+      const jwt = await realtimeAuth.token();
+      if (!active() || jwt === applied) return;
+      reportTest("Token checks", "Passed");
+      if (!supabase) {
+        const client = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+          accessToken: realtimeAuth.token,
+          auth: { persistSession: false, autoRefreshToken: false }
+        });
+        await client.realtime.setAuth(jwt);
+        if (!active()) return;
+        supabase = client;
+        initWebRTC({ db, supabase });
+        startSupabasePresence();
+        startRealtimeCalls(user.uid);
+        window.dispatchEvent(new Event("cw-realtime-ready"));
+      } else {
+        await supabase.realtime.setAuth(jwt);
+      }
+      applied = jwt;
+      warned = false;
+    } catch {
+      if (active()) reportTest("Token checks", "Failed · retry pending");
+      if (active() && !warned) {
+        console.warn("Realtime sign-in unavailable. Retrying while Firestore remains active.");
+        warned = true;
+      }
+    } finally { busy = false; }
+  }
+  clearInterval(realtimeTimer);
+  // The token cache keeps these local checks from invoking the function each minute.
+  realtimeTimer = setInterval(sync, 60000);
+  sync();
+}
 
 // Automatically sync Firebase SDK token refreshes across tabs & memory
 onIdTokenChanged(auth, (user) => {
@@ -1916,7 +2013,7 @@ async function reportPresenceDb(isOnline) {
   try {
     // Ensure fresh token is cached for the upsert
     await getFirebaseToken(false);
-    const { error } = await supabase.from("user_presence").upsert({
+    const { error } = await firebaseApi.from("user_presence").upsert({
       user_id: currentUser.uid,
       is_online: isOnline,
       last_seen: nowIso,
@@ -1950,9 +2047,8 @@ function sendBeaconOffline() {
 
   // Attach verified Firebase token so Postgres RLS check passes during unload
   const token = getSynchronousToken(currentUser.uid);
-  if (token) {
-    headers["Authorization"] = `Bearer ${token}`;
-  }
+  if (!token) return;
+  headers["Authorization"] = `Bearer ${token}`;
 
   try {
     fetch(url, {
@@ -1979,7 +2075,7 @@ async function trackOnline() {
 }
 
 async function startSupabasePresence() {
-  if (!currentUser || isSubscribing) return;
+  if (!supabase || !currentUser || isSubscribing) return;
   isSubscribing = true;
 
   try {
@@ -2007,6 +2103,7 @@ async function startSupabasePresence() {
       .on("presence", { event: "join" }, onPresenceUpdate)
       .on("presence", { event: "leave" }, onPresenceUpdate)
       .subscribe(async (status) => {
+        reportTest("Presence", status);
         isSubscribing = false;
         if (status === "SUBSCRIBED") {
           if (isTabVisible()) {
@@ -2258,6 +2355,7 @@ async function checkPendingGoogleResetRedirect(user) {
 
 onAuthStateChanged(auth, async (user) => {
   const sessionSeq = ++activeAuthSessionSeq;
+  if (supabase || !user) resetRealtime();
 
   if (unsubMyUserDoc) {
     unsubMyUserDoc();
@@ -2300,9 +2398,6 @@ onAuthStateChanged(auth, async (user) => {
     await setDoc(doc(db, "users", user.uid), profileUpdate, { merge: true });
     if (sessionSeq !== activeAuthSessionSeq) return;
 
-    // Connect to Supabase Presence (Realtime WebSocket)
-    startSupabasePresence();
-
     document.getElementById("vault-lock-screen")?.classList.add("hidden");
     document.getElementById("splash-screen").classList.remove("active");
     document.getElementById("auth-screen").classList.remove("active");
@@ -2314,6 +2409,7 @@ onAuthStateChanged(auth, async (user) => {
     myBlockedUsers = myUserData?.blockedUsers || [];
     listenConversations();
     startIncomingCallsListener(user.uid);
+    connectRealtime(user, sessionSeq);
     // ── Live-sync blocked users from Firestore ──
     unsubMyUserDoc = onSnapshot(doc(db, "users", user.uid), (snap) => {
       const prev = [...myBlockedUsers];
@@ -2977,7 +3073,7 @@ function syncPeerPresenceState(peerId) {
     renderPeerPresenceUI(true, null);
   }
 
-  supabase
+  firebaseApi
     .from("user_presence")
     .select("is_online, last_seen, updated_at")
     .eq("user_id", peerId)
@@ -3013,7 +3109,19 @@ function listenPeerSupabasePresence(peerId) {
   syncPeerPresenceState(peerId);
 
   // 2. Listen for Postgres changes on user_presence table for this peer
-  const subChannel = supabase
+  const client = supabase;
+  if (!client) {
+    let remove;
+    const ready = () => {
+      if (currentPeer?.id === peerId) remove = listenPeerSupabasePresence(peerId);
+    };
+    window.addEventListener("cw-realtime-ready", ready, { once: true });
+    return () => {
+      window.removeEventListener("cw-realtime-ready", ready);
+      remove?.();
+    };
+  }
+  const subChannel = client
     .channel(`peer-presence-${peerId}-${Date.now()}`)
     .on("postgres_changes", {
       event: "*",
@@ -3038,11 +3146,13 @@ function listenPeerSupabasePresence(peerId) {
         renderPeerPresenceUI(false, null);
       }
     })
-    .subscribe();
+    .subscribe(status => {
+      if (currentPeer?.id === peerId && client === supabase) reportTest("Peer updates", status);
+    });
 
   return () => {
     if (subChannel) {
-      supabase.removeChannel(subChannel).catch((err) => {
+      client.removeChannel(subChannel).catch((err) => {
         console.warn("Failed to remove peer presence channel:", err);
       });
     }
@@ -3892,7 +4002,7 @@ window.uploadChatImg = async (e) => {
     const fileName = `${Date.now()}_${Math.random().toString(36).substring(2, 9)}.${fileExt}`;
     const filePath = `${currentConvId}/${currentUser.uid}_${fileName}`;
 
-    const { data, error } = await supabase.storage
+    const { data, error } = await firebaseApi.storage
       .from("chat-images")
       .upload(filePath, compressedBlob, {
         contentType: compressedBlob.type || "image/webp",
@@ -3905,7 +4015,7 @@ window.uploadChatImg = async (e) => {
     }
 
     // 3. Obtain Public URL
-    const { data: urlData } = supabase.storage
+    const { data: urlData } = firebaseApi.storage
       .from("chat-images")
       .getPublicUrl(filePath);
 
@@ -4259,7 +4369,7 @@ window.finishAndSendVoiceRecord = async () => {
 
     await getFirebaseToken(false);
 
-    const { data, error } = await supabase.storage
+    const { data, error } = await firebaseApi.storage
       .from("chat-audio")
       .upload(filePath, uploadBlob, {
         contentType: isE2EE ? "application/octet-stream" : (finalBlob.type || "audio/webm"),
@@ -4271,7 +4381,7 @@ window.finishAndSendVoiceRecord = async () => {
       throw new Error(`Supabase Audio Storage failed: ${error.message}`);
     }
 
-    const { data: urlData } = supabase.storage
+    const { data: urlData } = firebaseApi.storage
       .from("chat-audio")
       .getPublicUrl(filePath);
 
@@ -5225,6 +5335,9 @@ function startIncomingCallsListener(userId) {
     });
   });
 
+}
+
+function startRealtimeCalls(userId) {
   // 2. Supabase Realtime Channel (Zero-Latency WebSockets signaling)
   if (supabase) {
     if (incomingUserCallChannel) {
@@ -5290,7 +5403,9 @@ function startIncomingCallsListener(userId) {
           toast("Call cancelled by caller", "info");
         }
       })
-      .subscribe();
+      .subscribe(status => {
+        if (currentUser?.uid === userId) reportTest("Call signaling", status);
+      });
   }
 }
 
